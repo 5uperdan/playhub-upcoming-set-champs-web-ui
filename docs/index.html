@@ -86,6 +86,12 @@
                 <label id="show-past-label" class="show-past">
                     <input type="checkbox" id="show-past"> Show completed
                 </label>
+                <!-- Hidden unless the CSV has undated "expected" rows (from --last-set). -->
+                <label id="show-expected-label" class="show-past" style="display:none"
+                    title="Venues that held a set championship last set but haven't listed one for this set yet">
+                    <input type="checkbox" id="show-expected"> Show expected venues
+                    <span id="expected-total" class="muted"></span>
+                </label>
                 <span id="event-count" class="count-label"></span>
             </div>
 
@@ -219,7 +225,13 @@
         // ═══════════════════════════════════════════════════════════
         //  State
         // ═══════════════════════════════════════════════════════════
-        let allRows = [];
+        let allRows = [];           // dated events only — every existing view works off these
+        // Undated rows: venues that held last set's championship but have no event of
+        // the current set listed yet. Kept apart from allRows so no date-based logic
+        // (days, isPast, "New competitions") ever sees them, and shown in a section of
+        // their own behind the "Show expected venues" toggle.
+        let expectedRows = [];
+        let showExpected = false;
         let allTypes = [];          // distinct competition types in CSV order
         let activeTypes = new Set(); // currently selected types (all active by default)
         let filterText = '';
@@ -278,8 +290,13 @@
                 }
                 const lastModified = resp.headers.get('Last-Modified');
                 const text = await resp.text();
-                allRows = parseCSV(text);
-                if (!allRows.length) throw new Error('CSV file is empty.');
+                const parsed = parseCSV(text);
+                if (!parsed.length) throw new Error('CSV file is empty.');
+                // An empty Date marks an expected row. Without this split an undated
+                // row would count as "past" ('' < today) and land under "Unknown date".
+                allRows = parsed.filter(r => r['Date']);
+                expectedRows = parsed.filter(r => !r['Date']);
+                updateExpectedToggle();
 
                 // Update URL so the page can be bookmarked / shared
                 const url = new URL(window.location);
@@ -445,7 +462,25 @@
             </div>`;
         }
 
-        function renderMap(rows) {
+        function expectedPopupHtml(r) {
+            const links = [];
+            if (r['Last set champ link']) links.push(`<a href="${esc(r['Last set champ link'])}" target="_blank" rel="noopener">Last set champ</a>`);
+            if (r['Route link']) links.push(`<a href="${esc(r['Route link'])}" target="_blank" rel="noopener">Directions</a>`);
+            const travel = r['Travel time'] || '';
+            const last = lastHeldText(r);
+            return `<div class="map-popup">
+                <div class="map-pop-venue">${esc(r['Venue'] || 'Unknown venue')}</div>
+                <div class="map-pop-meta">${esc(normalisePostcode(r['Postcode'] || ''))}${travel && travel !== 'N/A' ? ' · ' + esc(travel) + ' drive' : ''}</div>
+                <ul class="map-pop-list"><li class="map-pop-event">
+                    <span class="map-pop-expected">Expected — no date yet</span>
+                    ${r['Type'] ? typeBadge(r['Type']) : ''}
+                    ${last ? `<span class="map-pop-last">${esc(last)}</span>` : ''}
+                    ${links.length ? `<span class="map-pop-links">${links.join(' · ')}</span>` : ''}
+                </li></ul>
+            </div>`;
+        }
+
+        function renderMap(rows, expected = []) {
             const noteEl = document.getElementById('map-note');
 
             if (venueCoords === null) {
@@ -467,7 +502,35 @@
             const bounds = [];
             const used = new Set();
             let placedVenues = 0, placedEvents = 0, missingEvents = 0;
+            let placedExpected = 0, missingExpected = 0;
             const missingVenues = new Set();
+
+            // Expected venues go first so that a dated event's pin at the same spot
+            // (a prerelease at the store, say) is drawn on top. Hollow and dashed:
+            // there is no event to go to yet.
+            for (const r of expected) {
+                const c = venueCoords[normalisePostcode(r['Postcode'] || '')];
+                if (!Array.isArray(c) || c.length !== 2) {
+                    missingExpected++;
+                    missingVenues.add(r['Venue'] || 'Unknown venue');
+                    continue;
+                }
+                let lat = c[0], lon = c[1], key = lat + ',' + lon;
+                while (used.has(key)) { lat += 0.0004; lon += 0.0004; key = lat + ',' + lon; }
+                used.add(key);
+
+                L.circleMarker([lat, lon], {
+                    radius: 7,
+                    color: '#64748b', weight: 2, dashArray: '3 3',
+                    fillColor: '#ffffff', fillOpacity: 0.9
+                })
+                    .bindPopup(expectedPopupHtml(r), { maxWidth: 320, minWidth: 220 })
+                    .bindTooltip(`${r['Venue']} (expected, no date yet)`, { direction: 'top' })
+                    .addTo(markerLayer);
+
+                bounds.push([lat, lon]);
+                placedExpected++;
+            }
 
             for (const g of groupRowsByVenue(rows)) {
                 const c = venueCoords[g.postcode];
@@ -520,20 +583,29 @@
                 mapNeedsFit = false;
             }
 
-            noteEl.textContent = rows.length
+            let note = rows.length
                 ? `Showing ${placedEvents} event${placedEvents !== 1 ? 's' : ''} at ` +
-                  `${placedVenues} venue${placedVenues !== 1 ? 's' : ''}.`
-                : 'No events match your filter.';
+                  `${placedVenues} venue${placedVenues !== 1 ? 's' : ''}`
+                : (expected.length ? 'No dated events match your filter' : 'No events match your filter');
+            if (expected.length) {
+                note += `, plus ${placedExpected} expected venue${placedExpected !== 1 ? 's' : ''} ` +
+                    `with no date yet (dashed pins)`;
+            }
+            noteEl.textContent = note + '.';
 
             // Events without coordinates are INVISIBLE on the map — never let that pass
             // silently. Warn prominently, name the venues, and say where to see them.
             const warnEl = document.getElementById('map-warning');
-            if (missingEvents) {
+            if (missingEvents || missingExpected) {
+                const what = [];
+                if (missingEvents) what.push(`${missingEvents} event${missingEvents !== 1 ? 's' : ''}`);
+                if (missingExpected) what.push(`${missingExpected} expected venue${missingExpected !== 1 ? 's' : ''}`);
+                const total = missingEvents + missingExpected;
                 warnEl.textContent =
-                    `⚠ ${missingEvents} event${missingEvents !== 1 ? 's' : ''} not shown on the map — ` +
+                    `⚠ ${what.join(' and ')} not shown on the map — ` +
                     `no location found for ${missingVenues.size} venue` +
                     `${missingVenues.size !== 1 ? 's' : ''}: ${[...missingVenues].sort().join(', ')}. ` +
-                    `Switch to Table or Cards view to see ${missingEvents !== 1 ? 'them' : 'it'}.`;
+                    `Switch to Table or Cards view to see ${total !== 1 ? 'them' : 'it'}.`;
                 warnEl.style.display = '';
             } else {
                 warnEl.style.display = 'none';
@@ -659,6 +731,97 @@
             </div>`;
         }
 
+        // ── Expected venues (undated rows) ──
+        function formatShortDate(iso) {
+            if (!iso) return '';
+            const d = new Date(iso + 'T00:00:00');
+            if (isNaN(d)) return '';
+            return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+        }
+
+        // "Last set champ: Sun 27 Sep 2026 · 23 players" — the venue's previous event
+        // is all there is to go on for when (and how big) the next one might be.
+        function lastHeldText(r) {
+            const parts = [];
+            const date = formatShortDate(r['Last set champ date']);
+            if (date) parts.push(date);
+            const n = r['Players at last set champ'];
+            if (n && n !== 'N/A') parts.push(`${n} players`);
+            return parts.length ? 'Last set champ: ' + parts.join(' · ') : '';
+        }
+
+        function expectedLinks(r) {
+            const links = [];
+            if (r['Route link']) links.push(`<a class="link-icon" href="${esc(r['Route link'])}" target="_blank" rel="noopener" title="Directions">🗺️</a>`);
+            if (r['Last set champ link']) links.push(`<a class="link-icon" href="${esc(r['Last set champ link'])}" target="_blank" rel="noopener" title="Last set champ">📋</a>`);
+            return links;
+        }
+
+        function renderExpectedRow(r) {
+            const lastDate = formatShortDate(r['Last set champ date']);
+            const lastChamp = r['Players at last set champ'];
+            return `<tr>
+                <td style="font-weight:500">${esc(r['Venue']) || '—'}</td>
+                <td>${typeBadge(r['Type'])}</td>
+                <td class="muted" style="font-size:0.82rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r['Location'])}">${esc(r['Postcode']) || esc(r['Location']) || '—'}</td>
+                <td class="muted" style="font-size:0.82rem;white-space:nowrap">${lastDate ? esc(lastDate) : '<span class="badge-na">—</span>'}</td>
+                <td class="numeric">${lastChamp && lastChamp !== 'N/A' ? esc(lastChamp) : '<span class="badge-na">—</span>'}</td>
+                <td>${esc(r['Travel time'] || 'N/A')}</td>
+                <td style="white-space:nowrap">${expectedLinks(r).join(' ')}</td>
+            </tr>`;
+        }
+
+        function renderExpectedCard(r) {
+            const location = r['Postcode'] || r['Location'] || '';
+            const links = expectedLinks(r);
+            const naVal = v => (v && v !== 'N/A') ? esc(v) : '<span class="badge-na">—</span>';
+            return `<div class="card card-expected">
+                <div class="card-header">
+                    <span class="card-venue">${esc(r['Venue']) || '—'}</span>
+                    <span class="expected-badge">no date yet</span>
+                </div>
+                ${r['Type'] ? `<div class="card-row"><span class="card-label">Type</span>${typeBadge(r['Type'])}</div>` : ''}
+                ${location ? `<div class="card-row"><span class="card-label">Location</span><span class="muted" style="font-size:0.82rem">${esc(location)}</span></div>` : ''}
+                <div class="card-row"><span class="card-label">Drive Time</span><span>${esc(r['Travel time'] || 'N/A')}</span></div>
+                <div class="card-row"><span class="card-label">Last held</span><span>${naVal(formatShortDate(r['Last set champ date']))}</span></div>
+                <div class="card-row"><span class="card-label">Last Attendance</span><span>${naVal(r['Players at last set champ'])}</span></div>
+                ${links.length ? `<div class="card-links">${links.join(' ')}</div>` : ''}
+            </div>`;
+        }
+
+        // Its own columns: an expected venue has no time, sign-ups, price or winner —
+        // there is no event yet — but it does have a last set champ to show.
+        const EXPECTED_COLS = [
+            { key: 'venue', label: 'Venue', width: '' },
+            { key: 'type', label: 'Type', nosort: true, width: '170px' },
+            { key: 'location', label: 'Location', width: '90px' },
+            { key: 'last_date', label: 'Last held', nosort: true, width: '130px' },
+            { key: 'last_champ', label: 'Last Attendance', numeric: true, width: '130px' },
+            { key: 'travel', label: 'Drive Time', width: '90px' },
+            { key: 'links', label: 'Links', nosort: true, width: '95px' },
+        ];
+
+        function renderExpectedSection(rows) {
+            const sorted = sortRows(rows);
+            const body = viewMode === 'card'
+                ? `<div class="cards-grid">${sorted.map(renderExpectedCard).join('')}</div>`
+                : `<div class="table-wrap">
+                        <table style="min-width:${colsMinWidth(0, EXPECTED_COLS)}px">${buildTableHeader(EXPECTED_COLS)}<tbody>
+                            ${sorted.map(renderExpectedRow).join('')}
+                        </tbody></table>
+                    </div>`;
+            return `<div id="expected-section" class="day-group">
+                <h3 class="day-heading">Expected — no date yet <span class="expected-count">(${rows.length})</span></h3>
+                <p class="expected-note">These venues held a set championship last set but haven't listed one for this set yet. Expect their events to appear on the calendar later.</p>
+                ${body}
+            </div>`;
+        }
+
+        function updateExpectedToggle() {
+            document.getElementById('show-expected-label').style.display = expectedRows.length ? '' : 'none';
+            document.getElementById('expected-total').textContent = expectedRows.length ? `(${expectedRows.length})` : '';
+        }
+
         // width '' means auto — Venue takes the slack. COLS drives both this
         // table and the "New competitions" one, so a column added here appears in
         // both with no hand-shifted indices anywhere.
@@ -698,9 +861,9 @@
             return `<colgroup>${cols.map(c => `<col${c.width ? ` style="width:${c.width}"` : ''}>`).join('')}</colgroup>`;
         }
 
-        function buildTableHeader() {
-            const colgroup = colsColgroup();
-            const ths = activeCols().map(c => {
+        function buildTableHeader(cols = activeCols()) {
+            const colgroup = colsColgroup('', cols);
+            const ths = cols.map(c => {
                 const alignStyle = c.numeric ? ' style="text-align:right"' : '';
                 const cls = !c.nosort && sortCol === c.key
                     ? ` class="${sortDir === 1 ? 'sort-asc' : 'sort-desc'}"`
@@ -745,7 +908,9 @@
         // ═══════════════════════════════════════════════════════════
         function buildTypeChips() {
             const row = document.getElementById('type-filter-row');
-            allTypes = [...new Set(allRows.map(r => r['Type'] || '').filter(Boolean))];
+            // Expected rows count too: early in a set they may be the only rows of
+            // its type, and a type with no chip could never be filtered back in.
+            allTypes = [...new Set(allRows.concat(expectedRows).map(r => r['Type'] || '').filter(Boolean))];
             // Restore deselected types from prefs; types not in the stored list
             // (including ones first seen in this CSV) default to active
             const hidden = loadPrefs().hiddenTypes || [];
@@ -796,6 +961,19 @@
             return showPast ? rows : rows.filter(r => !isPast(r));
         }
 
+        function textFiltered(rows) {
+            if (!filterText) return rows;
+            const f = filterText.toLowerCase();
+            return rows.filter(r =>
+                (r['Venue'] || '').toLowerCase().includes(f) ||
+                (r['Location'] || '').toLowerCase().includes(f)
+            );
+        }
+
+        function countLabel(events, expected) {
+            return `${events} event${events !== 1 ? 's' : ''}` + (expected ? ` + ${expected} expected` : '');
+        }
+
         function typeFiltered(rows) {
             // No chips shown (single type) or everything selected → no filtering
             if (allTypes.length < 2 || activeTypes.size === allTypes.length) return rows;
@@ -805,9 +983,11 @@
         // ═══════════════════════════════════════════════════════════
         //  New competitions (filtered by days since Created)
         // ═══════════════════════════════════════════════════════════
-        function renderDayNav(dates) {
+        // hasExpected adds a jump target for the expected section. Map view never
+        // passes it: there the dropdown filters by day, and expected rows have none.
+        function renderDayNav(dates, hasExpected = false) {
             const nav = document.getElementById('day-nav');
-            if (!dates.length) {
+            if (!dates.length && !hasExpected) {
                 nav.style.display = 'none';
                 nav.innerHTML = '';
                 return;
@@ -830,7 +1010,8 @@
             const options = dates.map((date, idx) =>
                 `<option value="day-${idx}">${esc(formatDate(date))}</option>`
             ).join('');
-            nav.innerHTML = `<div class="day-nav-inner"><span class="day-nav-label">Jump to day:</span><select id="day-nav-select" class="day-nav-select"><option value="">Select a date...</option><option value="recent-section">New competitions</option>${options}</select></div>`;
+            const expectedOption = hasExpected ? '<option value="expected-section">Expected — no date yet</option>' : '';
+            nav.innerHTML = `<div class="day-nav-inner"><span class="day-nav-label">Jump to day:</span><select id="day-nav-select" class="day-nav-select"><option value="">Select a date...</option><option value="recent-section">New competitions</option>${options}${expectedOption}</select></div>`;
             const sel = document.getElementById('day-nav-select');
             sel.addEventListener('change', e => {
                 if (!e.target.value) return;
@@ -947,20 +1128,14 @@
             // "New competitions" is about events newly added to the schedule, so it
             // always ignores completed ones regardless of the toggle.
             if (viewMode !== 'map') renderRecentEvents(typeFiltered(allRows).filter(r => !isPast(r)));
-            let rows = pastFiltered(typeFiltered(allRows));
-
-            // Filter
-            if (filterText) {
-                const f = filterText.toLowerCase();
-                rows = rows.filter(r =>
-                    (r['Venue'] || '').toLowerCase().includes(f) ||
-                    (r['Location'] || '').toLowerCase().includes(f)
-                );
-            }
+            const rows = textFiltered(pastFiltered(typeFiltered(allRows)));
+            // Expected rows take the same type and text filters; "Show completed" and
+            // the day filter don't apply — they have no date.
+            const expected = showExpected ? textFiltered(typeFiltered(expectedRows)) : [];
 
             const container = document.getElementById('days-container');
             const countEl = document.getElementById('event-count');
-            countEl.textContent = `${rows.length} event${rows.length !== 1 ? 's' : ''}`;
+            countEl.textContent = countLabel(rows.length, expected.length);
 
             // Map view sits ABOVE the zero-rows early return, so an empty filter still
             // clears the markers instead of leaving stale pins on screen.
@@ -972,13 +1147,15 @@
                 renderDayNav(dayDates);
 
                 const mapRows = selectedDay ? rows.filter(r => r['Date'] === selectedDay) : rows;
-                countEl.textContent = `${mapRows.length} event${mapRows.length !== 1 ? 's' : ''}`;
+                // Undated, so they belong to "All days" only.
+                const mapExpected = selectedDay ? [] : expected;
+                countEl.textContent = countLabel(mapRows.length, mapExpected.length);
                 container.innerHTML = '';
-                renderMap(mapRows);
+                renderMap(mapRows, mapExpected);
                 return;
             }
 
-            if (!rows.length) {
+            if (!rows.length && !expected.length) {
                 renderDayNav([]);
                 container.innerHTML = `<p style="padding:2rem;text-align:center;color:#94a3b8;font-style:italic">No events match your filter</p>`;
                 return;
@@ -992,7 +1169,7 @@
                 groups.get(date).push(r);
             });
             const dayDates = Array.from(groups.keys());
-            renderDayNav(dayDates);
+            renderDayNav(dayDates, expected.length > 0);
 
             const html = [];
             for (const [idx, [date, dayRows]] of Array.from(groups.entries()).entries()) {
@@ -1014,6 +1191,8 @@
                     </div>`);
                 }
             }
+            // After every dated day: they're the least certain thing on the page.
+            if (expected.length) html.push(renderExpectedSection(expected));
             container.innerHTML = html.join('');
         }
 
@@ -1092,6 +1271,11 @@
             showPast = e.target.checked;
             savePrefs({ showPast });
             // The day list and the Winner column both change shape, so re-render whole.
+            renderTable();
+        });
+        document.getElementById('show-expected').addEventListener('change', e => {
+            showExpected = e.target.checked;
+            savePrefs({ showExpected });
             renderTable();
         });
 
@@ -1194,6 +1378,10 @@
             // so the Winner column and the past days appear together on load.
             showPast = prefs.showPast === true;
             document.getElementById('show-past').checked = showPast;
+
+            // Expected venues: stored pref, off by default — they're a guess, not a listing.
+            showExpected = prefs.showExpected === true;
+            document.getElementById('show-expected').checked = showExpected;
 
             // Sort: stored pref → default 'travel:1'
             const sortVal = prefs.sort || 'travel:1';
