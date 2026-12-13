@@ -86,12 +86,6 @@
                 <label id="show-past-label" class="show-past">
                     <input type="checkbox" id="show-past"> Show completed
                 </label>
-                <!-- Hidden unless the CSV has undated "expected" rows (from --last-set). -->
-                <label id="show-expected-label" class="show-past" style="display:none"
-                    title="Venues that held a set championship last set but haven't listed one for this set yet">
-                    <input type="checkbox" id="show-expected"> Show expected venues
-                    <span id="expected-total" class="muted"></span>
-                </label>
                 <span id="event-count" class="count-label"></span>
             </div>
 
@@ -228,10 +222,17 @@
         let allRows = [];           // dated events only — every existing view works off these
         // Undated rows: venues that held last set's championship but have no event of
         // the current set listed yet. Kept apart from allRows so no date-based logic
-        // (days, isPast, "New competitions") ever sees them, and shown in a section of
-        // their own behind the "Show expected venues" toggle.
+        // (days, isPast, "New competitions") ever sees them. Table and card views always
+        // show them in a section of their own at the bottom; the map shows them only
+        // when "Show day" asks for them (see the two values below).
         let expectedRows = [];
-        let showExpected = false;
+        // One name for these rows everywhere they're offered: the section heading,
+        // both day dropdowns, and the map popup and tooltip.
+        const EXPECTED_LABEL = 'Expected — no date yet';
+        // Map "Show day" values beyond the ISO dates, which they can't clash with:
+        // every dated event plus the expected pins, and the expected pins alone.
+        const ALL_WITH_EXPECTED_DAY = 'all+expected';
+        const EXPECTED_DAY = 'expected';
         let allTypes = [];          // distinct competition types in CSV order
         let activeTypes = new Set(); // currently selected types (all active by default)
         let filterText = '';
@@ -296,7 +297,6 @@
                 // row would count as "past" ('' < today) and land under "Unknown date".
                 allRows = parsed.filter(r => r['Date']);
                 expectedRows = parsed.filter(r => !r['Date']);
-                updateExpectedToggle();
 
                 // Update URL so the page can be bookmarked / shared
                 const url = new URL(window.location);
@@ -472,7 +472,7 @@
                 <div class="map-pop-venue">${esc(r['Venue'] || 'Unknown venue')}</div>
                 <div class="map-pop-meta">${esc(normalisePostcode(r['Postcode'] || ''))}${travel && travel !== 'N/A' ? ' · ' + esc(travel) + ' drive' : ''}</div>
                 <ul class="map-pop-list"><li class="map-pop-event">
-                    <span class="map-pop-expected">Expected — no date yet</span>
+                    <span class="map-pop-expected">${EXPECTED_LABEL}</span>
                     ${r['Type'] ? typeBadge(r['Type']) : ''}
                     ${last ? `<span class="map-pop-last">${esc(last)}</span>` : ''}
                     ${links.length ? `<span class="map-pop-links">${links.join(' · ')}</span>` : ''}
@@ -525,7 +525,7 @@
                     fillColor: '#ffffff', fillOpacity: 0.9
                 })
                     .bindPopup(expectedPopupHtml(r), { maxWidth: 320, minWidth: 220 })
-                    .bindTooltip(`${r['Venue']} (expected, no date yet)`, { direction: 'top' })
+                    .bindTooltip(`${r['Venue']} (${EXPECTED_LABEL})`, { direction: 'top' })
                     .addTo(markerLayer);
 
                 bounds.push([lat, lon]);
@@ -583,15 +583,16 @@
                 mapNeedsFit = false;
             }
 
-            let note = rows.length
-                ? `Showing ${placedEvents} event${placedEvents !== 1 ? 's' : ''} at ` +
-                  `${placedVenues} venue${placedVenues !== 1 ? 's' : ''}`
-                : (expected.length ? 'No dated events match your filter' : 'No events match your filter');
-            if (expected.length) {
-                note += `, plus ${placedExpected} expected venue${placedExpected !== 1 ? 's' : ''} ` +
-                    `with no date yet (dashed pins)`;
+            const shown = [];
+            if (rows.length) {
+                shown.push(`${placedEvents} event${placedEvents !== 1 ? 's' : ''} at ` +
+                    `${placedVenues} venue${placedVenues !== 1 ? 's' : ''}`);
             }
-            noteEl.textContent = note + '.';
+            if (expected.length) {
+                shown.push(`${placedExpected} venue${placedExpected !== 1 ? 's' : ''} ` +
+                    `${EXPECTED_LABEL.toLowerCase()} (dashed pins)`);
+            }
+            noteEl.textContent = shown.length ? `Showing ${shown.join(', plus ')}.` : 'No events match your filter.';
 
             // Events without coordinates are INVISIBLE on the map — never let that pass
             // silently. Warn prominently, name the venues, and say where to see them.
@@ -811,15 +812,10 @@
                         </tbody></table>
                     </div>`;
             return `<div id="expected-section" class="day-group">
-                <h3 class="day-heading">Expected — no date yet <span class="expected-count">(${rows.length})</span></h3>
+                <h3 class="day-heading">${EXPECTED_LABEL} <span class="expected-count">(${rows.length})</span></h3>
                 <p class="expected-note">These venues held a set championship last set but haven't listed one for this set yet. Expect their events to appear on the calendar later.</p>
                 ${body}
             </div>`;
-        }
-
-        function updateExpectedToggle() {
-            document.getElementById('show-expected-label').style.display = expectedRows.length ? '' : 'none';
-            document.getElementById('expected-total').textContent = expectedRows.length ? `(${expectedRows.length})` : '';
         }
 
         // width '' means auto — Venue takes the slack. COLS drives both this
@@ -971,7 +967,9 @@
         }
 
         function countLabel(events, expected) {
-            return `${events} event${events !== 1 ? 's' : ''}` + (expected ? ` + ${expected} expected` : '');
+            const eventsText = `${events} event${events !== 1 ? 's' : ''}`;
+            if (!expected) return eventsText;
+            return events ? `${eventsText} + ${expected} expected` : `${expected} expected`;
         }
 
         function typeFiltered(rows) {
@@ -983,8 +981,8 @@
         // ═══════════════════════════════════════════════════════════
         //  New competitions (filtered by days since Created)
         // ═══════════════════════════════════════════════════════════
-        // hasExpected adds a jump target for the expected section. Map view never
-        // passes it: there the dropdown filters by day, and expected rows have none.
+        // hasExpected adds an "Expected — no date yet" option: a jump to their section
+        // in table/card views, and in map view a filter showing just their pins.
         function renderDayNav(dates, hasExpected = false) {
             const nav = document.getElementById('day-nav');
             if (!dates.length && !hasExpected) {
@@ -994,11 +992,17 @@
             }
             if (viewMode === 'map') {
                 // In map view this control filters rather than scrolls — options are
-                // valued by ISO date and drive selectedDay.
-                const options = dates.map(date =>
-                    `<option value="${esc(date)}"${date === selectedDay ? ' selected' : ''}>${esc(formatDate(date))}</option>`
-                ).join('');
-                nav.innerHTML = `<div class="day-nav-inner"><span class="day-nav-label">Show day:</span><select id="day-nav-select" class="day-nav-select"><option value="">All days</option>${options}</select></div>`;
+                // valued by ISO date (or one of the expected values) and drive
+                // selectedDay. The expected choices only appear when there are some.
+                const opt = (value, label) =>
+                    `<option value="${esc(value)}"${value === (selectedDay || '') ? ' selected' : ''}>${esc(label)}</option>`;
+                const choices = [opt('', 'All days')];
+                if (hasExpected) {
+                    choices.push(opt(ALL_WITH_EXPECTED_DAY, 'All days (include expected without dates)'));
+                    choices.push(opt(EXPECTED_DAY, EXPECTED_LABEL));
+                }
+                const options = choices.concat(dates.map(date => opt(date, formatDate(date)))).join('');
+                nav.innerHTML = `<div class="day-nav-inner"><span class="day-nav-label">Show day:</span><select id="day-nav-select" class="day-nav-select">${options}</select></div>`;
                 document.getElementById('day-nav-select').addEventListener('change', e => {
                     selectedDay = e.target.value || null;
                     renderTable();
@@ -1010,7 +1014,7 @@
             const options = dates.map((date, idx) =>
                 `<option value="day-${idx}">${esc(formatDate(date))}</option>`
             ).join('');
-            const expectedOption = hasExpected ? '<option value="expected-section">Expected — no date yet</option>' : '';
+            const expectedOption = hasExpected ? `<option value="expected-section">${EXPECTED_LABEL}</option>` : '';
             nav.innerHTML = `<div class="day-nav-inner"><span class="day-nav-label">Jump to day:</span><select id="day-nav-select" class="day-nav-select"><option value="">Select a date...</option><option value="recent-section">New competitions</option>${options}${expectedOption}</select></div>`;
             const sel = document.getElementById('day-nav-select');
             sel.addEventListener('change', e => {
@@ -1131,7 +1135,7 @@
             const rows = textFiltered(pastFiltered(typeFiltered(allRows)));
             // Expected rows take the same type and text filters; "Show completed" and
             // the day filter don't apply — they have no date.
-            const expected = showExpected ? textFiltered(typeFiltered(expectedRows)) : [];
+            const expected = textFiltered(typeFiltered(expectedRows));
 
             const container = document.getElementById('days-container');
             const countEl = document.getElementById('event-count');
@@ -1143,12 +1147,19 @@
                 // Day options come from the type/text-filtered rows BEFORE the day filter
                 // is applied — otherwise picking a day would collapse the dropdown to it.
                 const dayDates = [...new Set(rows.map(r => r['Date'] || ''))];
-                if (selectedDay && !dayDates.includes(selectedDay)) selectedDay = null;
-                renderDayNav(dayDates);
+                const wantsExpected = selectedDay === ALL_WITH_EXPECTED_DAY || selectedDay === EXPECTED_DAY;
+                // A choice that has stopped being on offer (its day, or every expected
+                // venue, filtered away) falls back to all days.
+                const stillOffered = wantsExpected ? expected.length > 0 : dayDates.includes(selectedDay);
+                if (selectedDay && !stillOffered) selectedDay = null;
+                renderDayNav(dayDates, expected.length > 0);
 
-                const mapRows = selectedDay ? rows.filter(r => r['Date'] === selectedDay) : rows;
-                // Undated, so they belong to "All days" only.
-                const mapExpected = selectedDay ? [] : expected;
+                // The expected pins have no date, so they're shown only when asked for:
+                // alongside every day, or on their own.
+                const mapRows = !selectedDay || selectedDay === ALL_WITH_EXPECTED_DAY ? rows
+                    : selectedDay === EXPECTED_DAY ? []
+                    : rows.filter(r => r['Date'] === selectedDay);
+                const mapExpected = selectedDay === ALL_WITH_EXPECTED_DAY || selectedDay === EXPECTED_DAY ? expected : [];
                 countEl.textContent = countLabel(mapRows.length, mapExpected.length);
                 container.innerHTML = '';
                 renderMap(mapRows, mapExpected);
@@ -1273,11 +1284,6 @@
             // The day list and the Winner column both change shape, so re-render whole.
             renderTable();
         });
-        document.getElementById('show-expected').addEventListener('change', e => {
-            showExpected = e.target.checked;
-            savePrefs({ showExpected });
-            renderTable();
-        });
 
         document.getElementById('btn-card-view').addEventListener('click', () => setView('card'));
         document.getElementById('btn-map-view').addEventListener('click', () => setView('map'));
@@ -1378,10 +1384,6 @@
             // so the Winner column and the past days appear together on load.
             showPast = prefs.showPast === true;
             document.getElementById('show-past').checked = showPast;
-
-            // Expected venues: stored pref, off by default — they're a guess, not a listing.
-            showExpected = prefs.showExpected === true;
-            document.getElementById('show-expected').checked = showExpected;
 
             // Sort: stored pref → default 'travel:1'
             const sortVal = prefs.sort || 'travel:1';
