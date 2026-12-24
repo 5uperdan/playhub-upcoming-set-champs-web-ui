@@ -1358,6 +1358,25 @@ tr.cut-divider td {
     flex-shrink: 0;
 }
 
+/* ── Deck colours next to a player's name (watch page) ── */
+.deck-colours {
+    display: inline-flex;
+    flex-shrink: 0;
+    gap: 1px;
+    margin: 0 0.35rem;
+    vertical-align: middle;
+}
+
+.deck-colours img {
+    height: 1.1rem;
+    width: auto;
+    display: block;
+}
+
+#standings-table .deck-colours {
+    margin: 0;
+}
+
 /* ── Error screen (watch page) ── */
 .error-screen {
     display: flex;

@@ -157,6 +157,8 @@
         // It injects the x-game-slug/Origin/Referer headers the PlayHub API
         // requires, so the browser sends plain GETs (no preflight).
         const API_PROXY_BASE = 'https://playhub-cors-proxy.5uperdan.workers.dev';
+        const INK_COLOURS = ['amber', 'amethyst', 'emerald', 'ruby', 'sapphire', 'steel'];
+        const INK_SYMBOL_BASE = 'https://storage.googleapis.com/spicerack_media/game_symbols/lorcana/color';
         const POLL_MIN_MS = 30_000;
         const POLL_MAX_MS = 90_000;
 
@@ -168,6 +170,7 @@
         let rounds = [];               // [{id, name, index, isSwiss}] all rounds from phases
         let matchesByRound = {};       // roundId → [parsed match objects]
         let playerNames = {};          // ph_user_id → display name
+        let deckColours = {};          // ph_user_id → ['amber', 'sapphire']; only players PlayHub gives colours for
         let allPlayerIds = [];         // all unique ph_user_ids seen in any match
         let registrationCount = 0;     // starting player count from event / registrations
 
@@ -318,6 +321,20 @@
         }
 
         // ═══════════════════════════════════════════════════════════
+        //  Deck colours: PlayHub only gives these on match records, and
+        //  only for events that collect decklists online (DLCs, not local
+        //  set championships). A missing label never clears known colours.
+        // ═══════════════════════════════════════════════════════════
+        function storeDeckColours(rel) {
+            const pid = rel.player?.id;
+            const colours = (rel.user_event_status?.deck_descriptor_label?.parts ?? [])
+                .flatMap(part => part.symbols ?? [])
+                .map(symbol => symbol.symbol_key)
+                .filter(key => INK_COLOURS.includes(key));
+            if (pid != null && colours.length > 0) deckColours[pid] = colours;
+        }
+
+        // ═══════════════════════════════════════════════════════════
         //  Parse a raw API match record into our internal format
         // ═══════════════════════════════════════════════════════════
         function parseMatchRecord(apiMatch, round) {
@@ -359,6 +376,7 @@
             // Update global player name map
             if (playerAId != null) playerNames[playerAId] = playerAName;
             if (playerBId != null) playerNames[playerBId] = playerBName;
+            rels.forEach(storeDeckColours);
 
             return {
                 playerAId, playerBId, playerAName, playerBName,
@@ -616,6 +634,15 @@
                 .replace(/"/g, '&quot;');
         }
 
+        // The player's ink symbols, or '' when their deck colours aren't known.
+        function deckColoursHTML(playerId) {
+            const colours = deckColours[playerId];
+            if (!colours) return '';
+            const names = colours.map(c => c[0].toUpperCase() + c.slice(1));
+            const symbols = colours.map((c, i) => `<img src="${INK_SYMBOL_BASE}/${c}.png" alt="${names[i]}">`).join('');
+            return `<span class="deck-colours" title="${names.join(' / ')}">${symbols}</span>`;
+        }
+
         function pct(val) {
             return (val * 100).toFixed(1) + '%';
         }
@@ -796,7 +823,7 @@
                 const idBtn = canCheckID
                     ? ` <button class="id-btn${activeIDPlayerId === s.playerId ? ' active' : ''}" data-player-id="${s.playerId}" title="Check if safe to intentionally draw">🤝</button>`
                     : '';
-                const nameCell = `<td style="font-weight:500"><span style="display:flex;align-items:center;gap:0.35rem;flex-wrap:nowrap">${esc(s.name)}${droppedBadge}${idBtn}</span></td>`;
+                const nameCell = `<td style="font-weight:500"><span style="display:flex;align-items:center;gap:0.35rem;flex-wrap:nowrap">${esc(s.name)}${deckColoursHTML(s.playerId)}${droppedBadge}${idBtn}</span></td>`;
 
                 // Determine row background — live view of a running event only.
                 // Red = knocked out; green = finished playing in the round
@@ -913,22 +940,22 @@
                     let resultHtml;
                     if (!m.isFinished) {
                         resultHtml = `
-                        <td style="text-align:right">${esc(aName)}</td>
+                        <td style="text-align:right">${esc(aName)}${deckColoursHTML(m.playerAId)}</td>
                         <td style="text-align:center;color:#92400e;font-style:italic;font-size:0.78rem">playing</td>
-                        <td style="text-align:left">${esc(bName)}</td>`;
+                        <td style="text-align:left">${deckColoursHTML(m.playerBId)}${esc(bName)}</td>`;
                     } else if (m.isDraw) {
                         resultHtml = `
-                        <td style="text-align:right">${esc(aName)}</td>
+                        <td style="text-align:right">${esc(aName)}${deckColoursHTML(m.playerAId)}</td>
                         <td style="text-align:center;white-space:nowrap;font-family:monospace;color:#64748b">${m.playerAScore} – ${m.playerBScore}</td>
-                        <td style="text-align:left">${esc(bName)}</td>`;
+                        <td style="text-align:left">${deckColoursHTML(m.playerBId)}${esc(bName)}</td>`;
                     } else {
                         const aWon = m.winnerId === m.playerAId;
                         const aStyle = aWon ? 'font-weight:600' : 'color:#94a3b8';
                         const bStyle = !aWon ? 'font-weight:600' : 'color:#94a3b8';
                         resultHtml = `
-                        <td style="text-align:right;${aStyle}">${esc(aName)}</td>
+                        <td style="text-align:right;${aStyle}">${esc(aName)}${deckColoursHTML(m.playerAId)}</td>
                         <td style="text-align:center;white-space:nowrap;font-family:monospace;color:#64748b">${m.playerAScore} – ${m.playerBScore}</td>
-                        <td style="text-align:left;${bStyle}">${esc(bName)}</td>`;
+                        <td style="text-align:left;${bStyle}">${deckColoursHTML(m.playerBId)}${esc(bName)}</td>`;
                     }
                     return `<tr>${tableCell}${resultHtml}</tr>`;
                 }).join('');
@@ -944,7 +971,7 @@
                     const aName = (m.playerAId != null ? playerNames[m.playerAId] : null) ?? m.playerAName;
                     return `<tr>
                         <td></td>
-                        <td style="text-align:right;color:#94a3b8">${esc(aName)}</td>
+                        <td style="text-align:right;color:#94a3b8">${esc(aName)}${deckColoursHTML(m.playerAId)}</td>
                         <td style="text-align:center;font-size:0.75rem;font-weight:600;color:#94a3b8;letter-spacing:0.05em">BYE</td>
                         <td></td>
                     </tr>`;
@@ -1320,7 +1347,7 @@
                         ? ` <span style="font-size:0.72rem;color:${condColor}">${esc(e.cond)}</span>`
                         : '';
                     const nameStyle = e.kind === 'certain' ? 'font-weight:600' : 'color:#475569';
-                    return `<div style="padding:0.15rem 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span style="${nameStyle}">${esc(e.name)}</span>${cond}</div>`;
+                    return `<div style="padding:0.15rem 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"><span style="${nameStyle}">${esc(e.name)}</span>${deckColoursHTML(e.playerId)}${cond}</div>`;
                 };
                 const stackCol = (label, list) => `
                     <div style="flex:1;min-width:0">
@@ -1495,13 +1522,13 @@
                     return `<div class="bracket-slot">${seedSpan(seed)}<span style="color:#cbd5e1">TBD</span></div>`;
                 }
                 if (cands.length === 1) {
-                    return `<div class="bracket-slot">${seedSpan(seed)}${esc(cands[0].name)}</div>`;
+                    return `<div class="bracket-slot">${seedSpan(seed)}${esc(cands[0].name)}${deckColoursHTML(cands[0].pid)}</div>`;
                 }
                 const rows = cands.map(c => {
                     const cond = c.conds.length
                         ? `<div class="bracket-cand-cond">if ${esc(c.conds.join(' and '))}</div>`
                         : '';
-                    return `<div class="bracket-cand">${esc(c.name)}
+                    return `<div class="bracket-cand">${esc(c.name)}${deckColoursHTML(c.pid)}
                         <span class="proj-chip possible">${c.count} of ${proj.totalScenarios}</span>${cond}</div>`;
                 }).join('');
                 return `<div class="bracket-slot contested">${seedSpan(seed)}<div style="min-width:0;flex:1">${rows}</div></div>`;
@@ -1679,7 +1706,7 @@
                 : '';
             const certain = player.opponents.length === 1 && player.opponents[0].count === playerTotal;
             const meta = certain
-                ? `vs ${esc(player.opponents[0].name)}`
+                ? `vs ${esc(player.opponents[0].name)}${deckColoursHTML(player.opponents[0].id)}`
                 : `${player.opponents.length} possible opponent${player.opponents.length !== 1 ? 's' : ''}`;
 
             const oppItems = player.opponents.map(opp => {
@@ -1693,7 +1720,7 @@
                 const oppSeedBadge = opp.seed != null ? `<span class="seed-badge" style="margin-right:0.3rem">${opp.seed}</span>` : '';
 
                 if (!unfinishedMatches.length || opp.count === playerTotal) {
-                    return `<div class="proj-opp-simple">${oppSeedBadge}${esc(opp.name)}${countTag}${tiebreakTag}</div>`;
+                    return `<div class="proj-opp-simple">${oppSeedBadge}${esc(opp.name)}${deckColoursHTML(opp.id)}${countTag}${tiebreakTag}</div>`;
                 }
 
                 const conditions = getRequiredConditions(opp.scenarios, unfinishedMatches);
@@ -1702,13 +1729,13 @@
                     : `<li style="color:#94a3b8;font-style:italic">No single result is decisive — depends on multiple combinations</li>`;
 
                 return `<details class="proj-opp-expandable">
-                    <summary>${oppSeedBadge}${esc(opp.name)}${countTag}${tiebreakTag}</summary>
+                    <summary>${oppSeedBadge}${esc(opp.name)}${deckColoursHTML(opp.id)}${countTag}${tiebreakTag}</summary>
                     <ul class="proj-conditions">${condBody}</ul>
                 </details>`;
             }).join('');
 
             return `<details class="proj-player">
-                <summary>${seedBadge}<span class="proj-player-name">${esc(player.name)}</span><span class="proj-player-meta">${meta}</span>${advances}</summary>
+                <summary>${seedBadge}<span class="proj-player-name">${esc(player.name)}${deckColoursHTML(player.playerId)}</span><span class="proj-player-meta">${meta}</span>${advances}</summary>
                 <div class="proj-player-body">${oppItems}</div>
             </details>`;
         }
@@ -1747,7 +1774,7 @@
             const renderKey = [
                 swissRnd?.id ?? '', roundFingerprints[swissRnd?.id] ?? '',
                 latestKoRnd?.id ?? '', roundFingerprints[latestKoRnd?.id] ?? '',
-                showDrawOutcomes
+                showDrawOutcomes, Object.keys(deckColours).length
             ].join('|');
             if (renderKey === lastProjectionRenderKey) return;
             lastProjectionRenderKey = renderKey;
@@ -2157,7 +2184,7 @@
             pollTimer = null; nextPollAt = null; isRefreshing = false; pollCount = 0;
             lastSuccessAt = null; consecutivePollFailures = 0;
             eventData = null; rounds = []; matchesByRound = {}; roundFingerprints = {};
-            playerNames = {}; allPlayerIds = []; registrationCount = 0;
+            playerNames = {}; deckColours = {}; allPlayerIds = []; registrationCount = 0;
             isEventComplete = false; activeIDPlayerId = null; standingsRoundIdx = null; projectionEnabled = false; showDrawOutcomes = true; lastProjectionRenderKey = null;
             document.getElementById('header-title').textContent = '🎴 Watch Event';
             document.title = 'Watch Event — Set Championships';
