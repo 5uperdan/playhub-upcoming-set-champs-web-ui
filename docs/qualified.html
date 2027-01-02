@@ -4,25 +4,25 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Set Championship Qualifiers</title>
+    <title>Qualified Players</title>
     <link rel="stylesheet" href="styles.css">
 </head>
 
 <body>
 
     <header>
-        <h1>🎴 Set Championship Qualifiers</h1>
+        <h1>🎴 Qualified Players</h1>
         <a href="index.html">← Upcoming events</a>
     </header>
 
     <div id="loading" style="display:block">
         <div class="spinner"></div>
-        <p>Loading qualifiers…</p>
+        <p>Loading qualified players…</p>
     </div>
 
     <div id="load-error" style="display:none;padding:3rem 1rem">
         <div class="error-msg" style="margin:0 auto">
-            <span id="load-error-text">Couldn't load the qualifiers list.</span>
+            <span id="load-error-text">Couldn't load the qualified players list.</span>
             <button type="button" id="load-retry" class="mini-btn" style="margin-left:0.5rem">Try again</button>
         </div>
     </div>
@@ -45,7 +45,7 @@
     </div>
 
     <script>
-        // qualifiers.json is written by `main.py export-qualifiers` (playhub-main) on every
+        // qualified.json is written by `main.py export-qualified` (playhub-main) on every
         // upcoming-events update, for the one set processes/update_upcoming.sh names:
         // { name, min_players, events_counted, latest_event_date, players: [{ name, maybe,
         // events: [{ id, date, venue, players, maybe, result }] }], unresolved: [{ id, date,
@@ -89,18 +89,18 @@
         async function load() {
             showOnly('loading');
             try {
-                const res = await fetch('qualifiers.json', { cache: 'no-cache' });
+                const res = await fetch('qualified.json', { cache: 'no-cache' });
                 if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 data = await res.json();
                 if (!data.name || !Array.isArray(data.players)) throw new Error('unexpected file contents');
             } catch (err) {
                 document.getElementById('load-error-text').textContent =
-                    `Couldn't load the qualifiers list (${err.message}).`;
+                    `Couldn't load the qualified players list (${err.message}).`;
                 showOnly('load-error');
                 return;
             }
 
-            document.title = `${data.name} Set Championship Qualifiers`;
+            document.title = `${data.name} Qualified Players`;
             document.getElementById('q-title').textContent = data.name;
             showOnly('q-screen');
             render();
@@ -140,7 +140,7 @@
 
             const list = document.getElementById('q-list');
             if (players.length === 0) {
-                list.innerHTML = `<li class="q-empty">No qualifiers yet: no ${esc(set.name)} set championship with ` +
+                list.innerHTML = `<li class="q-empty">No qualified players yet: no ${esc(set.name)} set championship with ` +
                     `${min}+ players has a recorded final.</li>`;
             } else if (shown.length === 0) {
                 list.innerHTML = `<li class="q-empty">No qualified players match “${esc(filterText.trim())}”.</li>`;
