@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Set Championship Qualifiers</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+
+<body>
+
+    <header>
+        <h1>🎴 Set Championship Qualifiers</h1>
+        <a href="index.html">← Upcoming events</a>
+    </header>
+
+    <div id="loading" style="display:block">
+        <div class="spinner"></div>
+        <p>Loading qualifiers…</p>
+    </div>
+
+    <div id="load-error" style="display:none;padding:3rem 1rem">
+        <div class="error-msg" style="margin:0 auto">
+            <span id="load-error-text">Couldn't load the qualifiers list.</span>
+            <button type="button" id="load-retry" class="mini-btn" style="margin-left:0.5rem">Try again</button>
+        </div>
+    </div>
+
+    <div id="q-screen" class="content-wrap q-wrap" style="display:none">
+        <h2 class="q-title" id="q-title"></h2>
+
+        <div class="q-stats" id="q-stats"></div>
+        <p class="q-rule" id="q-rule"></p>
+
+        <div class="controls">
+            <input type="text" id="q-filter" placeholder="Search players…" autocomplete="off" enterkeyhint="search"
+                aria-label="Search players by name">
+            <span class="count-label" id="q-count"></span>
+        </div>
+
+        <ul class="q-list" id="q-list"></ul>
+        <div id="q-unresolved"></div>
+        <p class="q-footnote" id="q-footnote"></p>
+    </div>
+
+    <script>
+        // qualifiers.json is written by `main.py export-qualifiers` (playhub-main) on every
+        // upcoming-events update, for the one set processes/update_upcoming.sh names:
+        // { name, min_players, events_counted, latest_event_date, players: [{ name, maybe,
+        // events: [{ id, date, venue, players, maybe, result }] }], unresolved: [{ id, date,
+        // venue, players }] }. Events are oldest first; players arrive sorted, but are
+        // re-sorted here with a locale-aware collator so accented names sit with their letter.
+        const EVENT_URL = id => `https://tcg.ravensburgerplay.com/events/${encodeURIComponent(id)}`;
+        const collator = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
+        const dateFmt = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+        const RESULT_TEXT = { won: 'won the final', 'runner-up': 'runner-up', finalist: 'reached the final' };
+
+        let data = null;
+        let filterText = '';
+
+        function esc(str) {
+            return (str ?? '').toString()
+                .replace(/&/g, '&amp;')
+                .replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;')
+                .replace(/"/g, '&quot;');
+        }
+
+        // Case- and accent-insensitive, so "zoe" finds "Zoë".
+        function fold(str) {
+            return (str ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        }
+
+        function fmtDate(iso) {
+            return iso ? dateFmt.format(new Date(`${iso}T00:00:00Z`)) : '';
+        }
+
+        function plural(n, one, many) {
+            return `${n} ${n === 1 ? one : many}`;
+        }
+
+        function showOnly(id) {
+            for (const el of ['loading', 'load-error', 'q-screen']) {
+                document.getElementById(el).style.display = el === id ? 'block' : 'none';
+            }
+        }
+
+        async function load() {
+            showOnly('loading');
+            try {
+                const res = await fetch('qualifiers.json', { cache: 'no-cache' });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                data = await res.json();
+                if (!data.name || !Array.isArray(data.players)) throw new Error('unexpected file contents');
+            } catch (err) {
+                document.getElementById('load-error-text').textContent =
+                    `Couldn't load the qualifiers list (${err.message}).`;
+                showOnly('load-error');
+                return;
+            }
+
+            document.title = `${data.name} Set Championship Qualifiers`;
+            document.getElementById('q-title').textContent = data.name;
+            showOnly('q-screen');
+            render();
+        }
+
+        function render() {
+            const set = data;
+            const min = set.min_players ?? 10;
+            const players = [...set.players].sort((a, b) => collator.compare(a.name, b.name));
+            const confirmed = players.filter(p => !p.maybe).length;
+            const maybes = players.length - confirmed;
+
+            document.getElementById('q-stats').innerHTML = `
+                <div class="q-stat">
+                    <div class="q-stat-num">${confirmed}</div>
+                    <div class="q-stat-label">qualified</div>
+                    <div class="q-stat-sub">excluding maybes</div>
+                </div>
+                <div class="q-stat">
+                    <div class="q-stat-num">${players.length}</div>
+                    <div class="q-stat-label">including maybes</div>
+                    <div class="q-stat-sub">${plural(maybes, 'maybe', 'maybes')}</div>
+                </div>`;
+
+            document.getElementById('q-rule').innerHTML =
+                `Players who reached a set championship final with at least ${min} players ` +
+                `(${plural(set.events_counted, 'event', 'events')} so far). Someone whose only qualifying finals ` +
+                `were at events of exactly ${min} players is a <span class="q-maybe-badge">maybe</span>. ` +
+                `The numbers link to each qualifying event on Play Hub, oldest first; a dashed number is a ` +
+                `${min}-player event.`;
+
+            const needle = fold(filterText.trim());
+            const shown = needle ? players.filter(p => fold(p.name).includes(needle)) : players;
+            document.getElementById('q-count').textContent = needle
+                ? `${shown.length} of ${plural(players.length, 'player', 'players')}`
+                : plural(players.length, 'player', 'players');
+
+            const list = document.getElementById('q-list');
+            if (players.length === 0) {
+                list.innerHTML = `<li class="q-empty">No qualifiers yet: no ${esc(set.name)} set championship with ` +
+                    `${min}+ players has a recorded final.</li>`;
+            } else if (shown.length === 0) {
+                list.innerHTML = `<li class="q-empty">No qualified players match “${esc(filterText.trim())}”.</li>`;
+            } else {
+                list.innerHTML = shown.map(p => renderPlayer(p, min)).join('');
+            }
+
+            renderUnresolved(set, min);
+
+            document.getElementById('q-footnote').textContent = set.latest_event_date
+                ? `Results up to ${fmtDate(set.latest_event_date)}. Rebuilt with every upcoming-events update.`
+                : 'Rebuilt with every upcoming-events update.';
+        }
+
+        function renderPlayer(p, min) {
+            const links = p.events.map((ev, i) => {
+                const title = `${i + 1}: ${ev.venue} · ${fmtDate(ev.date)} · ${ev.players} players · ` +
+                    `${RESULT_TEXT[ev.result] ?? 'reached the final'}` + (ev.maybe ? ` (${min} players: maybe)` : '');
+                return `<a class="q-link${ev.maybe ? ' maybe' : ''}" href="${EVENT_URL(ev.id)}" target="_blank" ` +
+                    `rel="noopener" title="${esc(title)}" aria-label="${esc(title)}">${i + 1}</a>`;
+            }).join('');
+            const badge = p.maybe
+                ? ` <span class="q-maybe-badge" title="Only qualified at events of exactly ${min} players">maybe</span>`
+                : '';
+            return `<li class="q-row${p.maybe ? ' maybe' : ''}">
+                <span class="q-name">${esc(p.name)}${badge}</span>
+                <span class="q-links">${links}</span>
+            </li>`;
+        }
+
+        function renderUnresolved(set, min) {
+            const box = document.getElementById('q-unresolved');
+            if (!set.unresolved?.length) {
+                box.innerHTML = '';
+                return;
+            }
+            const items = set.unresolved.map(ev =>
+                `<li><a href="${EVENT_URL(ev.id)}" target="_blank" rel="noopener">${esc(ev.venue) || `Event ${esc(ev.id)}`}</a>` +
+                ` · ${fmtDate(ev.date)} · ${ev.players} players</li>`).join('');
+            box.innerHTML = `<div class="q-warning">
+                <strong>${plural(set.unresolved.length, 'event', 'events')} with ${min}+ players
+                ${set.unresolved.length === 1 ? 'has' : 'have'} no recorded final</strong>, so
+                ${set.unresolved.length === 1 ? 'its' : 'their'} finalists may be missing from this list:
+                <ul>${items}</ul>
+            </div>`;
+        }
+
+        document.getElementById('q-filter').addEventListener('input', e => {
+            filterText = e.target.value;
+            render();
+        });
+
+        document.getElementById('load-retry').addEventListener('click', load);
+
+        load();
+    </script>
+</body>
+
+</html>

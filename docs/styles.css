@@ -1,5 +1,5 @@
 /* ═══════════════════════════════════════════════════════════
-   Shared styles — Upcoming Set Championships + Watch pages
+   Shared styles — Upcoming Set Championships, Watch and Qualifiers pages
 ═══════════════════════════════════════════════════════════ */
 
 *,
@@ -1669,5 +1669,191 @@ tr.cut-divider td {
 
     .status-bar {
         gap: 0.5rem;
+    }
+}
+
+/* ═══════════════════════════════════════════════════════════
+   Qualifiers page (qualifiers.html)
+═══════════════════════════════════════════════════════════ */
+.q-wrap {
+    max-width: 760px;
+}
+
+.q-title {
+    font-size: 1.25rem;
+    font-weight: 700;
+    margin-bottom: 0.875rem;
+}
+
+.q-stats {
+    display: flex;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+}
+
+.q-stat {
+    flex: 1 1 160px;
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 0.875rem 1rem;
+}
+
+.q-stat-num {
+    font-size: 2rem;
+    font-weight: 700;
+    line-height: 1.1;
+    font-variant-numeric: tabular-nums;
+}
+
+.q-stat-label {
+    font-weight: 600;
+    margin-top: 0.15rem;
+}
+
+.q-stat-sub {
+    color: #64748b;
+    font-size: 0.8rem;
+    margin-top: 0.1rem;
+}
+
+.q-rule {
+    color: #475569;
+    font-size: 0.85rem;
+    line-height: 1.6;
+    margin: 0.875rem 0 1.25rem;
+}
+
+.q-list {
+    list-style: none;
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.q-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem 1rem;
+    flex-wrap: wrap;
+    padding: 0.55rem 1rem;
+    border-top: 1px solid #f1f5f9;
+}
+
+.q-row:first-child {
+    border-top: none;
+}
+
+.q-name {
+    font-weight: 500;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.q-row.maybe .q-name {
+    color: #64748b;
+}
+
+.q-maybe-badge {
+    display: inline-block;
+    margin-left: 0.35rem;
+    padding: 0 0.4rem;
+    border: 1px dashed #d97706;
+    border-radius: 4px;
+    background: #fffbeb;
+    color: #92400e;
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    vertical-align: 0.1em;
+    white-space: nowrap;
+}
+
+.q-rule .q-maybe-badge {
+    margin-left: 0;
+}
+
+.q-links {
+    display: flex;
+    gap: 0.35rem;
+    flex-wrap: wrap;
+}
+
+.q-link {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1.9rem;
+    height: 1.9rem;
+    padding: 0 0.4rem;
+    border: 1px solid #bfdbfe;
+    border-radius: 6px;
+    background: #eff6ff;
+    color: #1d4ed8;
+    font-size: 0.85rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-decoration: none;
+    transition: background 0.15s, border-color 0.15s;
+}
+
+.q-link:hover {
+    background: #dbeafe;
+    border-color: #93c5fd;
+}
+
+.q-link.maybe {
+    border-style: dashed;
+    border-color: #d97706;
+    background: #fffbeb;
+    color: #92400e;
+}
+
+.q-link.maybe:hover {
+    background: #fef3c7;
+}
+
+.q-empty {
+    padding: 1.5rem 1rem;
+    color: #64748b;
+    text-align: center;
+}
+
+.q-warning {
+    margin-top: 1.25rem;
+    padding: 0.875rem 1rem;
+    border: 1px solid #fcd34d;
+    border-radius: 8px;
+    background: #fffbeb;
+    color: #78350f;
+    font-size: 0.85rem;
+    line-height: 1.6;
+}
+
+.q-warning ul {
+    margin: 0.4rem 0 0 1.1rem;
+}
+
+.q-warning a {
+    color: #92400e;
+    font-weight: 600;
+}
+
+.q-footnote {
+    color: #94a3b8;
+    font-size: 0.8rem;
+    margin-top: 1rem;
+}
+
+@media (max-width: 640px) {
+    .q-row {
+        padding: 0.55rem 0.75rem;
+    }
+
+    .q-stat-num {
+        font-size: 1.6rem;
     }
 }
