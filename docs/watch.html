@@ -341,7 +341,12 @@
             const rels = [...(apiMatch.player_match_relationships ?? [])]
                 .sort((a, b) => (a.player_order ?? 0) - (b.player_order ?? 0));
 
-            const isBye = !!(apiMatch.match_is_bye) || rels.length < 2;
+            // An assigned match loss — e.g. a late entry given a loss for the round
+            // they missed — is a one-player record with match_is_loss: true and no
+            // winner. It used to fall through the one-player test below and show as
+            // a bye. It is a finished loss with no opponent (PlayHub: 0-1-0).
+            const isLoss = !!apiMatch.match_is_loss && !apiMatch.match_is_bye && rels.length === 1;
+            const isBye = !isLoss && (!!(apiMatch.match_is_bye) || rels.length < 2);
 
             let playerAId = null, playerBId = null;
             let playerAName = 'Unknown', playerBName = 'Unknown';
@@ -371,7 +376,7 @@
                 playerAScore = winsRaw; playerBScore = lossesRaw; winnerId = null;
             }
 
-            const isFinished = winnerRaw != null || isDraw;
+            const isFinished = winnerRaw != null || isDraw || isLoss;
 
             // Update global player name map
             if (playerAId != null) playerNames[playerAId] = playerAName;
@@ -381,7 +386,7 @@
             return {
                 playerAId, playerBId, playerAName, playerBName,
                 playerAScore, playerBScore, winnerId,
-                isDraw, isFinished, isBye,
+                isDraw, isFinished, isBye, isLoss,
                 tableNumber: apiMatch.table_number ?? null,
                 roundId: round.id, roundName: round.name, roundIndex: round.index, isSwiss: round.isSwiss
             };
@@ -411,8 +416,9 @@
         // ═══════════════════════════════════════════════════════════
         function computeStandings(matches, playerIds, playerNamesMap) {
             // Only Swiss matches matter for standings
-            const swissFinished = matches.filter(m => m.isSwiss && m.isFinished && !m.isBye);
+            const swissFinished = matches.filter(m => m.isSwiss && m.isFinished && !m.isBye && !m.isLoss);
             const swissByeFinished = matches.filter(m => m.isSwiss && m.isFinished && m.isBye);
+            const swissLossFinished = matches.filter(m => m.isSwiss && m.isFinished && m.isLoss);
 
             const stats = {};
             for (const pid of playerIds) {
@@ -433,6 +439,17 @@
                 s.matchesPlayed++;
                 s.gamesWon += (m.playerAScore > 0 ? m.playerAScore : 2);
                 s.gamesPlayed += (m.playerAScore > 0 ? m.playerAScore : 2);
+            }
+
+            // Assigned match losses: a played round lost 0-2, with no opponent —
+            // the mirror of a bye. The 0-2 is an assumption: it can't be told apart
+            // from 0 games until the player wins a game (GW% floors at 0.33 either way).
+            for (const m of swissLossFinished) {
+                const s = stats[m.playerAId];
+                if (!s) continue;
+                s.losses++;
+                s.matchesPlayed++;
+                s.gamesPlayed += 2;
             }
 
             // Regular finished matches
@@ -781,6 +798,7 @@
                 finalSwissMatches.filter(m => !m.isBye).every(m => m.isFinished);
             const koLosers = new Set();
             for (const m of allMatches) {
+                if (!m.isSwiss && m.isLoss && m.playerAId != null) { koLosers.add(m.playerAId); continue; }
                 if (m.isSwiss || !m.isFinished || m.isDraw || m.winnerId == null) continue;
                 const loser = m.winnerId === m.playerAId ? m.playerBId : m.playerAId;
                 if (loser != null) koLosers.add(loser);
@@ -916,8 +934,9 @@
             }
 
             const matches = matchesByRound[displayRound.id] ?? [];
-            const nonBye = matches.filter(m => !m.isBye);
-            const byeMatches = matches.filter(m => m.isBye);
+            const nonBye = matches.filter(m => !m.isBye && !m.isLoss);
+            // One-player rows: byes, and assigned match losses (no opponent either).
+            const byeMatches = matches.filter(m => m.isBye || m.isLoss);
 
             if (nonBye.length === 0 && byeMatches.length === 0) {
                 section.style.display = 'none';
@@ -969,10 +988,12 @@
                 })
                 .map(m => {
                     const aName = (m.playerAId != null ? playerNames[m.playerAId] : null) ?? m.playerAName;
+                    const label = m.isLoss ? 'LOSS' : 'BYE';
+                    const title = m.isLoss ? ' title="Match loss assigned by the organiser — no opponent"' : '';
                     return `<tr>
                         <td></td>
                         <td style="text-align:right;color:#94a3b8">${esc(aName)}${deckColoursHTML(m.playerAId)}</td>
-                        <td style="text-align:center;font-size:0.75rem;font-weight:600;color:#94a3b8;letter-spacing:0.05em">BYE</td>
+                        <td style="text-align:center;font-size:0.75rem;font-weight:600;color:#94a3b8;letter-spacing:0.05em"${title}>${label}</td>
                         <td></td>
                     </tr>`;
                 }).join('');
