@@ -1093,15 +1093,22 @@ td.numeric {
 }
 
 /* ── Watch page: event search on the entry screen ── */
+/* The watch page's entry screen starts at the top rather than centring, or the
+   search box would jump up and down as the number of results changes. The ID
+   is needed to beat #entry-screen, which the upcoming page's postcode screen
+   shares. */
+#entry-screen.watch-entry {
+    justify-content: flex-start;
+}
+
 .watch-hero {
     margin-top: 3rem;
 }
 
-/* On a phone the entry screen starts near the top, so today's events are on
-   screen without scrolling. */
+/* On a phone it starts nearer the top, so today's events are on screen
+   without scrolling. */
 @media (max-width: 640px) {
-    .watch-entry {
-        justify-content: flex-start;
+    #entry-screen.watch-entry {
         padding-top: 1.75rem;
     }
 
