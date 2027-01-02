@@ -15,19 +15,28 @@
         <a href="index.html">← Upcoming events</a>
     </header>
 
+    <!-- Tabs: the events being watched (rendered by renderTabs) -->
+    <nav id="watch-tabs" class="watch-tabs" style="display:none" aria-label="Events you're watching"></nav>
+
     <!-- Event entry screen (no ID in URL) -->
     <div id="entry-screen" style="display:none">
         <div class="hero" style="margin-top:3rem">
             <h2>Watch an event</h2>
-            <p>Paste a Play Hub event URL or enter an event ID to watch live standings.</p>
+            <p id="entry-hint">Search by venue, town or postcode, or paste a Play Hub event URL or ID, to watch live standings.</p>
         </div>
         <form id="entry-form" style="display:flex;gap:0.5rem;width:100%;max-width:480px;margin:1.5rem auto 0">
-            <input id="entry-url-input" type="text" placeholder="https://tcg.ravensburgerplay.com/events/12345"
+            <input id="entry-url-input" type="text" placeholder="Venue, town, postcode or URL" enterkeyhint="go"
                 autocomplete="off"
-                style="flex:1;padding:0.625rem 0.875rem;border:1px solid #cbd5e1;border-radius:6px;font:inherit;font-size:0.95rem;outline:none;transition:border-color 0.15s">
+                style="flex:1;min-width:0;padding:0.625rem 0.875rem;border:1px solid #cbd5e1;border-radius:6px;font:inherit;font-size:0.95rem;outline:none;transition:border-color 0.15s">
             <button type="submit" class="btn-primary">Watch</button>
         </form>
         <div id="entry-error" class="error-msg" style="display:none;margin:0.75rem auto 0;max-width:480px"></div>
+        <!-- Events from the upcoming page's data (renderEntrySearch) -->
+        <div id="entry-search" class="watch-search" style="display:none">
+            <h3 id="entry-search-title" class="watch-search-title"></h3>
+            <ul id="entry-search-list" class="watch-search-list"></ul>
+            <p id="entry-search-note" class="watch-search-note"></p>
+        </div>
     </div>
 
     <!-- Loading -->
@@ -50,7 +59,6 @@
         <div class="event-info-bar">
             <span id="event-status-text"></span>
             <a id="event-ph-link" href="#" target="_blank" rel="noopener">View on Play Hub ↗</a>
-            <button class="mini-btn" id="change-event-btn" style="margin-left:auto">Change event</button>
         </div>
 
         <div class="content-wrap">
@@ -161,13 +169,24 @@
         const INK_SYMBOL_BASE = 'https://storage.googleapis.com/spicerack_media/game_symbols/lorcana/color';
         const POLL_MIN_MS = 30_000;
         const POLL_MAX_MS = 90_000;
+        // localStorage: the tabs (shared by every browser tab on this site) and one
+        // cache entry per event, so a page the browser discarded to save memory comes
+        // back without refetching every round. Raise CACHE_VERSION whenever
+        // parseMatchRecord, encodeMatch or decodeMatch change what they produce, or old
+        // caches would be read back wrongly.
+        const TABS_KEY = 'playhub-watch-tabs';
+        const CACHE_PREFIX = 'playhub-watch-event-';
+        const CACHE_VERSION = 1;
+        const CACHE_TTL_MS = 24 * 60 * 60 * 1000;   // after the event starts (day 2 if it has one)
+        const EVENT_TZ = 'Europe/London';   // every event in the upcoming data is at a UK store
+        const SEARCH_LIMIT = 30;
 
         // ═══════════════════════════════════════════════════════════
         //  State
         // ═══════════════════════════════════════════════════════════
         let eventId = null;
         let eventData = null;          // raw API event object
-        let rounds = [];               // [{id, name, index, isSwiss}] all rounds from phases
+        let rounds = [];               // [{id, name, index, isSwiss, phase}] all rounds from phases
         let matchesByRound = {};       // roundId → [parsed match objects]
         let playerNames = {};          // ph_user_id → display name
         let deckColours = {};          // ph_user_id → ['amber', 'sapphire']; only players PlayHub gives colours for
@@ -191,6 +210,273 @@
         let roundFingerprints = {};    // roundId → fingerprint string of finished match results
         let lastSuccessAt = null;      // Date of the last successful fetch — the "Updated" time
         let consecutivePollFailures = 0; // >0 ⇒ show the "last refresh failed" note
+        // Raised whenever the page moves to another event (or the entry screen). A
+        // fetch started for an earlier generation is dropped when it lands, so a slow
+        // response can never write one event's data into another's tab.
+        let loadGeneration = 0;
+        let correctionPending = false; // a TO correction was found: the page must reload, so stop saving and polling
+
+        // ═══════════════════════════════════════════════════════════
+        //  localStorage. Any of it can be missing (blocked, private
+        //  browsing) or full, so every access is guarded; without it the
+        //  tabs last for this visit only and nothing is cached.
+        // ═══════════════════════════════════════════════════════════
+        const storage = (() => {
+            try {
+                const k = '__playhub_watch_test__';
+                localStorage.setItem(k, '1');
+                localStorage.removeItem(k);
+                return localStorage;
+            } catch { return null; }
+        })();
+
+        function storageGet(key) {
+            try { return storage ? storage.getItem(key) : null; } catch { return null; }
+        }
+
+        function storageRemove(key) {
+            try { storage?.removeItem(key); } catch { /* nothing to do */ }
+        }
+
+        function cacheKey(id) { return CACHE_PREFIX + id; }
+
+        // The cached events, oldest save first: [{ key, id, version, expiresAt, savedAt }].
+        // The header fields lead the JSON (see saveEventCache), so they're read from
+        // its first characters without parsing a large event whole.
+        function cachedEventEntries() {
+            const out = [];
+            if (!storage) return out;
+            try {
+                for (let i = 0; i < storage.length; i++) {
+                    const key = storage.key(i);
+                    if (!key?.startsWith(CACHE_PREFIX)) continue;
+                    const m = (storage.getItem(key) ?? '').slice(0, 120)
+                        .match(/^\{"v":(\d+),"expiresAt":(\d+),"savedAt":(\d+)/);
+                    out.push({
+                        key, id: key.slice(CACHE_PREFIX.length),
+                        version: m ? Number(m[1]) : null,
+                        expiresAt: m ? Number(m[2]) : 0,
+                        savedAt: m ? Number(m[3]) : 0,
+                    });
+                }
+            } catch { /* storage went away mid-scan */ }
+            return out.sort((a, b) => a.savedAt - b.savedAt);
+        }
+
+        // Writes a value, making room by dropping other events' caches (oldest first)
+        // when storage is full. Gives up quietly: the page works without a cache.
+        function storageSet(key, value) {
+            if (!storage) return false;
+            const evictable = cachedEventEntries().filter(e => e.key !== key && e.id !== eventId);
+            while (true) {
+                try { storage.setItem(key, value); return true; } catch (err) {
+                    const victim = evictable.shift();
+                    if (!victim) { console.warn(`Couldn't save ${key}:`, err); return false; }
+                    storageRemove(victim.key);
+                }
+            }
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        //  Tabs: [{ id, name, store, complete, expiresAt }], in tab order.
+        //  Each browser tab's open event is the ?id= in its own URL.
+        // ═══════════════════════════════════════════════════════════
+        let memoryTabs = [];   // used when localStorage isn't available
+        let lastTabsHTML = null;
+
+        function loadTabs() {
+            if (!storage) return memoryTabs.map(t => ({ ...t }));
+            try {
+                const tabs = JSON.parse(storageGet(TABS_KEY) ?? '[]');
+                if (!Array.isArray(tabs)) return [];
+                return tabs.filter(t => t && /^\d+$/.test(String(t.id))).map(t => ({ ...t, id: String(t.id) }));
+            } catch { return []; }
+        }
+
+        function saveTabs(tabs) {
+            memoryTabs = tabs.map(t => ({ ...t }));
+            if (tabs.length === 0) { storageRemove(TABS_KEY); return; }
+            const json = JSON.stringify(tabs);
+            // Skip identical writes: every write wakes the page's other browser tabs.
+            if (storage && storageGet(TABS_KEY) !== json) storageSet(TABS_KEY, json);
+        }
+
+        function ensureTab(id) {
+            const tabs = loadTabs();
+            if (!tabs.some(t => t.id === id)) {
+                tabs.push({ id });
+                saveTabs(tabs);
+            }
+        }
+
+        // Copies the open event's name, store and status onto its tab. Only updates a
+        // tab that exists: a tab closed in another browser tab stays closed.
+        function updateTabFromEvent() {
+            if (!eventId || !eventData) return;
+            const tabs = loadTabs();
+            const tab = tabs.find(t => t.id === eventId);
+            if (!tab) return;
+            tab.name = eventData.name ?? null;
+            tab.store = eventData.store?.name ?? null;
+            tab.complete = isEventComplete;
+            tab.expiresAt = eventExpiry(eventData);
+            saveTabs(tabs);
+            renderTabs();
+        }
+
+        // Set championships all share one name ("Hyperia City Set Championship"), so a
+        // tab is labelled with its store, or with the event name where two tabs share
+        // a store (the main events of a DLC, say). Those names usually share a series
+        // prefix too ("DLC London: Main Event 1" / "… 2"), which a narrow tab would
+        // keep and cut the rest, so the prefix they share is dropped.
+        function tabLabels(tabs) {
+            const byStore = {};
+            for (const t of tabs) if (t.store) (byStore[t.store] ??= []).push(t);
+            const labels = {};
+            for (const t of tabs) {
+                const sameStore = t.store ? byStore[t.store] : [t];
+                if (t.store && sameStore.length === 1) { labels[t.id] = t.store; continue; }
+                const name = t.name ?? t.store ?? `Event ${t.id}`;
+                const prefixes = sameStore.map(o => (o.name ?? '').match(/^.*?(: | - )/)?.[0] ?? null);
+                const shared = sameStore.length > 1 && prefixes.every(x => x && x === prefixes[0]) ? prefixes[0] : '';
+                labels[t.id] = name.slice(shared.length) || name;
+            }
+            return labels;
+        }
+
+        function renderTabs() {
+            const nav = document.getElementById('watch-tabs');
+            const tabs = loadTabs();
+            if (tabs.length === 0) { nav.style.display = 'none'; nav.innerHTML = ''; lastTabsHTML = null; return; }
+
+            const labels = tabLabels(tabs);
+            const adding = eventId === null;   // on the entry screen
+            const html = tabs.map(t => {
+                const active = t.id === eventId;
+                const label = labels[t.id];
+                const title = [t.name, t.store].filter(Boolean).join(' · ') || `Event ${t.id}`;
+                return `<div class="watch-tab${active ? ' active' : ''}">` +
+                    `<a class="watch-tab-open" href="watch.html?id=${t.id}" data-id="${t.id}" title="${esc(title)}"${active ? ' aria-current="page"' : ''}>` +
+                    (t.complete ? '<span class="watch-tab-done" title="Complete">✓</span>' : '') +
+                    `<span class="watch-tab-label">${esc(label)}</span></a>` +
+                    `<button class="watch-tab-close" data-close="${t.id}" title="Stop watching" aria-label="Stop watching ${esc(label)}">×</button>` +
+                    `</div>`;
+            }).join('') +
+                `<button class="watch-tab-add${adding ? ' active' : ''}" data-add title="Watch another event">+ Add event</button>`;
+            // Polls call this every minute: an unchanged strip is left alone, which
+            // keeps keyboard focus and wherever the user has scrolled it to.
+            if (html === lastTabsHTML) return;
+            nav.innerHTML = html;
+            lastTabsHTML = html;
+            nav.style.display = '';
+
+            // Scroll the open tab into the strip's view (it may have just opened, or
+            // grown when its name arrived), without scrolling the page.
+            {
+                const el = nav.querySelector('.watch-tab.active, .watch-tab-add.active');
+                if (el) {
+                    const left = el.offsetLeft, right = left + el.offsetWidth;
+                    if (left < nav.scrollLeft) nav.scrollLeft = left - 16;
+                    else if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth + 16;
+                }
+            }
+        }
+
+        // Drops tabs and caches past their expiry, and caches no tab points at. The
+        // event in the URL is kept whatever its age: it is about to be shown.
+        function pruneStorage(keepId) {
+            const now = Date.now();
+            const tabs = loadTabs();
+            const kept = tabs.filter(t => t.id === keepId || !(t.expiresAt && t.expiresAt <= now));
+            if (kept.length !== tabs.length) saveTabs(kept);
+            const tabIds = new Set(kept.map(t => t.id));
+            for (const e of cachedEventEntries()) {
+                const stale = e.version !== CACHE_VERSION || e.expiresAt <= now;
+                if (stale || (!tabIds.has(e.id) && e.id !== keepId)) storageRemove(e.key);
+            }
+        }
+
+        // ═══════════════════════════════════════════════════════════
+        //  Event cache. Matches are stored as compact rows (the names
+        //  and round fields are rebuilt on load), which shrinks a 1,600
+        //  player DLC from about 2 MB to a few hundred KB.
+        // ═══════════════════════════════════════════════════════════
+        const MATCH_FLAGS = [['isDraw', 1], ['isFinished', 2], ['isBye', 4], ['isLoss', 8]];
+
+        function encodeMatch(m) {
+            let flags = 0;
+            for (const [key, bit] of MATCH_FLAGS) if (m[key]) flags |= bit;
+            return [m.playerAId, m.playerBId, m.playerAScore, m.playerBScore, m.winnerId, flags, m.tableNumber];
+        }
+
+        function decodeMatch(row, round) {
+            const [playerAId, playerBId, playerAScore, playerBScore, winnerId, flags, tableNumber] = row;
+            const match = {
+                playerAId, playerBId,
+                playerAName: playerAId != null ? (playerNames[playerAId] ?? 'Unknown') : 'Unknown',
+                playerBName: playerBId != null ? (playerNames[playerBId] ?? 'Unknown') : 'Unknown',
+                playerAScore, playerBScore, winnerId,
+                tableNumber,
+                roundId: round.id, roundName: round.name, roundIndex: round.index, isSwiss: round.isSwiss
+            };
+            for (const [key, bit] of MATCH_FLAGS) match[key] = (flags & bit) !== 0;
+            return match;
+        }
+
+        // 24 hours after the event starts, or after day 2 starts if it has one.
+        function eventExpiry(event) {
+            const starts = [event?.start_datetime, event?.day_2_start_datetime]
+                .map(s => Date.parse(s ?? ''))
+                .filter(Number.isFinite);
+            return starts.length > 0 ? Math.max(...starts) + CACHE_TTL_MS : null;
+        }
+
+        function saveEventCache() {
+            if (!storage || !eventId || !eventData) return;
+            const expiresAt = eventExpiry(eventData) ?? Date.now() + CACHE_TTL_MS;
+            if (expiresAt <= Date.now()) { storageRemove(cacheKey(eventId)); return; }
+            const matches = {};
+            for (const rnd of rounds) {
+                if (matchesByRound[rnd.id]) matches[rnd.id] = matchesByRound[rnd.id].map(encodeMatch);
+            }
+            // v, expiresAt and savedAt must stay first: cachedEventEntries reads them
+            // from the start of the string.
+            storageSet(cacheKey(eventId), JSON.stringify({
+                v: CACHE_VERSION, expiresAt, savedAt: Date.now(),
+                lastSuccessAt: lastSuccessAt?.getTime() ?? null,
+                event: eventData, registrationCount, playerNames, deckColours,
+                playerIds: allPlayerIds, matches
+            }));
+        }
+
+        // Loads the event from its cache into the page state. False (and the cache
+        // is dropped) when there's none, or it's expired, corrupt or an old format.
+        function restoreFromCache(id) {
+            const raw = storageGet(cacheKey(id));
+            if (!raw) return false;
+            let cached;
+            try { cached = JSON.parse(raw); } catch { cached = null; }
+            if (cached?.v !== CACHE_VERSION || !(cached.expiresAt > Date.now()) || !cached.event) {
+                storageRemove(cacheKey(id));
+                return false;
+            }
+            eventData = cached.event;
+            isEventComplete = eventData.display_status === 'complete';
+            rounds = parseRoundsFromEvent(eventData);
+            registrationCount = cached.registrationCount ?? 0;
+            playerNames = cached.playerNames ?? {};
+            deckColours = cached.deckColours ?? {};
+            allPlayerIds = cached.playerIds ?? [];
+            matchesByRound = {};
+            for (const rnd of rounds) {
+                const rows = cached.matches?.[rnd.id];
+                if (rows) matchesByRound[rnd.id] = rows.map(row => decodeMatch(row, rnd));
+            }
+            roundFingerprints = {};
+            storeFingerprints();
+            lastSuccessAt = cached.lastSuccessAt ? new Date(cached.lastSuccessAt) : null;
+            return true;
+        }
 
         // ═══════════════════════════════════════════════════════════
         //  Round fingerprint: a compact string of all finished match
@@ -240,10 +526,17 @@
         // ═══════════════════════════════════════════════════════════
         //  API helpers
         // ═══════════════════════════════════════════════════════════
+        // Thrown when a response lands after the page has moved to another event.
+        class SupersededError extends Error {}
+
         async function phFetch(path) {
+            const gen = loadGeneration;
             const res = await fetch(API_PROXY_BASE + path, { cache: 'no-store' });
+            if (gen !== loadGeneration) throw new SupersededError(path);
             if (!res.ok) throw new Error(`API error ${res.status} for ${path}`);
-            return res.json();
+            const data = await res.json();
+            if (gen !== loadGeneration) throw new SupersededError(path);
+            return data;
         }
 
         async function apiFetchEvent() {
@@ -294,7 +587,7 @@
         function parseRoundsFromEvent(event) {
             const result = [];
             let idx = 0;
-            for (const phase of (event.tournament_phases ?? [])) {
+            for (const [phaseIdx, phase] of (event.tournament_phases ?? []).entries()) {
                 const isSwiss = phase.round_type === 'SWISS';
                 // Sealed events prepend a DECKBUILDING round (round_number 0) to the
                 // SWISS phase — it's a seating, not a played round, and its "matches"
@@ -305,14 +598,14 @@
 
                 if (isSwiss) {
                     for (const rnd of phaseRounds) {
-                        result.push({ id: rnd.id, name: `Round ${rnd.round_number}`, index: idx++, isSwiss: true });
+                        result.push({ id: rnd.id, name: `Round ${rnd.round_number}`, index: idx++, isSwiss: true, phase: phaseIdx });
                     }
                 } else {
                     // Elimination: label rounds "Top N" counting down
                     let remaining = phase.rank_required_to_enter_phase ?? Math.pow(2, phaseRounds.length);
                     for (const rnd of phaseRounds) {
                         const label = remaining > 1 ? `Top ${remaining}` : 'Final';
-                        result.push({ id: rnd.id, name: label, index: idx++, isSwiss: false });
+                        result.push({ id: rnd.id, name: label, index: idx++, isSwiss: false, phase: phaseIdx });
                         remaining = Math.floor(remaining / 2);
                     }
                 }
@@ -1804,7 +2097,9 @@
             titleEl.textContent = 'Next Round Projection';
             container.innerHTML = '<div class="proj-loading">Calculating scenarios…</div>';
 
+            const gen = loadGeneration;
             setTimeout(() => {
+                if (gen !== loadGeneration) return;   // another event is showing now; it renders its own
                 const proj = computeNextRoundProjection();
                 if (!proj) {
                     container.innerHTML = '<div class="proj-placeholder">No projection available for this stage</div>';
@@ -1892,9 +2187,12 @@
         function updateStatusBar() {
             // Timestamp the last SUCCESSFUL fetch, not the current time — a failed
             // refresh must not claim the data is fresh.
+            // Data restored from the cache can be from an earlier day: say which.
             const stamp = lastSuccessAt ?? new Date();
+            const day = stamp.toDateString() === new Date().toDateString()
+                ? '' : `${stamp.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} `;
             document.getElementById('last-updated-text').textContent =
-                `Updated ${stamp.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
+                `Updated ${day}${stamp.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
 
             const noteEl = document.getElementById('refresh-error-note');
             if (consecutivePollFailures > 0) {
@@ -1965,7 +2263,7 @@
         // ═══════════════════════════════════════════════════════════
         //  Incremental poll: only re-fetch rounds that may have changed
         // ═══════════════════════════════════════════════════════════
-        async function pollUpdate() {
+        async function pollUpdate({ catchUp = false } = {}) {
             // Re-fetch event to detect status changes and new rounds
             const newEvent = await apiFetchEvent();
             const newRounds = parseRoundsFromEvent(newEvent);
@@ -1988,6 +2286,25 @@
                         if (m.playerAId != null && !allPlayerIds.includes(m.playerAId)) allPlayerIds.push(m.playerAId);
                         if (m.playerBId != null && !allPlayerIds.includes(m.playerBId)) allPlayerIds.push(m.playerBId);
                     }
+                }
+            }
+
+            // Back from the cache, any number of rounds may have been played while the
+            // page was away, and the active-round refresh below only moves one round on
+            // per poll. So fetch every round the cache doesn't have finished, in order,
+            // stopping each phase at its first round with no pairings yet (later rounds
+            // of that phase can't have any). Finished rounds are trusted, as they are
+            // between polls.
+            const caughtUp = new Set();
+            if (catchUp) {
+                const stoppedPhases = new Set();
+                for (const rnd of rounds) {
+                    if (stoppedPhases.has(rnd.phase)) continue;
+                    const ms = matchesByRound[rnd.id] ?? [];
+                    if (ms.length > 0 && !ms.some(m => !m.isFinished && !m.isBye)) continue;
+                    await fetchRoundAndStore(rnd);
+                    caughtUp.add(rnd.id);
+                    if ((matchesByRound[rnd.id] ?? []).length === 0) stoppedPhases.add(rnd.phase);
                 }
             }
 
@@ -2050,8 +2367,12 @@
                                 matchesByRound[prevRnd.id] = refreshed;
                                 roundFingerprints[prevRnd.id] = fingerprintRound(refreshed);
                             } else {
-                                // Result correction detected — stop polling and warn the user
+                                // Result correction detected — stop polling and warn the user.
+                                // The cache holds the old results, and a restore trusts
+                                // finished rounds, so drop it or reloading brings them back.
                                 console.warn(`Result correction detected in ${prevRnd.name}, pausing auto-refresh`);
+                                storageRemove(cacheKey(eventId));
+                                correctionPending = true;
                                 if (pollTimer) clearTimeout(pollTimer);
                                 if (countdownInterval) clearInterval(countdownInterval);
                                 pollTimer = null;
@@ -2064,8 +2385,8 @@
                 }
             }
 
-            // De-duplicate and fetch
-            const seen = new Set();
+            // De-duplicate and fetch (skipping rounds the catch-up just fetched)
+            const seen = new Set(caughtUp);
             for (const rnd of roundsToRefresh) {
                 if (seen.has(rnd.id)) continue;
                 seen.add(rnd.id);
@@ -2076,7 +2397,7 @@
         // ═══════════════════════════════════════════════════════════
         //  Polling scheduler
         // ═══════════════════════════════════════════════════════════
-        function scheduleNextPoll() {
+        function scheduleNextPoll(delayMs = null) {
             if (isEventComplete) {
                 document.getElementById('countdown-wrap').style.display = 'none';
                 return;
@@ -2084,7 +2405,7 @@
             if (pollTimer) clearTimeout(pollTimer);
             if (countdownInterval) clearInterval(countdownInterval);
 
-            pollIntervalMs = Math.random() * (POLL_MAX_MS - POLL_MIN_MS) + POLL_MIN_MS;
+            pollIntervalMs = delayMs ?? Math.random() * (POLL_MAX_MS - POLL_MIN_MS) + POLL_MIN_MS;
             nextPollAt = Date.now() + pollIntervalMs;
 
             pollTimer = setTimeout(doPoll, pollIntervalMs);
@@ -2099,32 +2420,42 @@
             startCountdown();
         }
 
-        async function doPoll() {
+        async function doPoll({ catchUp = false } = {}) {
             if (isRefreshing) return;
+            const gen = loadGeneration;
             isRefreshing = true;
             pollCount++;  // counts refreshes since last integrity check
             document.getElementById('refresh-btn').disabled = true;
             setLoadingMsg(null, true);  // subtle indicator
 
+            let succeeded = false;
             try {
-                await pollUpdate();
-                lastSuccessAt = new Date();
-                consecutivePollFailures = 0;
+                await pollUpdate({ catchUp });
+                succeeded = true;
             } catch (err) {
+                // The page moved to another event mid-poll: this poll's results belong
+                // to nobody, and the new event has its own state.
+                if (gen !== loadGeneration) return;
                 // Keep showing the last good data — polling continues, so a blip
                 // clears itself on the next successful refresh.
                 consecutivePollFailures++;
                 console.warn('Poll failed:', err);
             } finally {
-                isRefreshing = false;
-                document.getElementById('refresh-btn').disabled = false;
+                if (gen === loadGeneration) {
+                    isRefreshing = false;
+                    document.getElementById('refresh-btn').disabled = false;
+                }
+            }
+            if (gen !== loadGeneration) return;
+            if (succeeded && !correctionPending) {
+                lastSuccessAt = new Date();
+                consecutivePollFailures = 0;
+                saveEventCache();
+                updateTabFromEvent();
             }
 
-            renderEventInfoBar();
-            renderStandings();
-            renderLatestRoundMatches();
-            renderNextRoundProjection();
-            updateStatusBar();
+            renderAll();
+            if (correctionPending) return;   // the dialog reloads the page; nothing more to fetch
 
             if (!isEventComplete) {
                 scheduleNextPoll();
@@ -2148,6 +2479,7 @@
         //  Initial load
         // ═══════════════════════════════════════════════════════════
         async function initialLoad() {
+            const gen = loadGeneration;
             try {
                 // Fetch event
                 setLoadingMsg('Fetching event details…');
@@ -2155,9 +2487,8 @@
                 isEventComplete = eventData.display_status === 'complete';
                 rounds = parseRoundsFromEvent(eventData);
                 registrationCount = eventData.starting_player_count ?? 0;
-
-                document.getElementById('header-title').textContent = `🎴 ${eventData.name ?? `Event ${eventId}`}`;
-                document.title = `Watch: ${eventData.name ?? `Event ${eventId}`}`;
+                renderEventTitle();
+                updateTabFromEvent();
 
                 // Fetch registrations for player names and count
                 setLoadingMsg('Fetching registrations…');
@@ -2172,23 +2503,19 @@
                 // Fetch match data for all rounds
                 setLoadingMsg('Fetching match data…');
                 await fetchAllRoundData();
+                if (gen !== loadGeneration) return;
                 lastSuccessAt = new Date();
                 consecutivePollFailures = 0;
+                saveEventCache();
 
-                // Show app
-                document.getElementById('loading').style.display = 'none';
-                document.getElementById('app').style.display = '';
-
-                renderEventInfoBar();
-                renderStandings();
-                renderLatestRoundMatches();
-                renderNextRoundProjection();
-                updateStatusBar();
+                showApp();
+                renderAll();
 
                 if (!isEventComplete) {
                     scheduleNextPoll();
                 }
             } catch (err) {
+                if (gen !== loadGeneration) return;   // the page moved on; not this event's error
                 document.getElementById('loading').style.display = 'none';
                 document.getElementById('error-screen').style.display = '';
                 document.getElementById('error-msg').textContent = `Failed to load event ${eventId}: ${err.message}`;
@@ -2198,17 +2525,55 @@
         // ═══════════════════════════════════════════════════════════
         //  Screen helpers
         // ═══════════════════════════════════════════════════════════
-        function showEntryScreen(errorMsg) {
-            // Reset all state for a new event
+        function renderEventTitle() {
+            const name = eventData?.name ?? `Event ${eventId}`;
+            document.getElementById('header-title').textContent = `🎴 ${name}`;
+            document.title = `Watch: ${name}`;
+        }
+
+        function renderAll() {
+            renderEventTitle();
+            renderEventInfoBar();
+            renderStandings();
+            renderLatestRoundMatches();
+            renderNextRoundProjection();
+            updateStatusBar();
+        }
+
+        // Stops the open event (timers, in-flight fetches) and clears its state, ready
+        // for another event or the entry screen. "Calculate pairings" and "show draw
+        // outcomes" are viewing preferences, so they carry over to the next event.
+        function resetEventState() {
+            loadGeneration++;
             if (pollTimer) clearTimeout(pollTimer);
             if (countdownInterval) clearInterval(countdownInterval);
             pollTimer = null; nextPollAt = null; isRefreshing = false; pollCount = 0;
-            lastSuccessAt = null; consecutivePollFailures = 0;
+            lastSuccessAt = null; consecutivePollFailures = 0; correctionPending = false;
             eventData = null; rounds = []; matchesByRound = {}; roundFingerprints = {};
             playerNames = {}; deckColours = {}; allPlayerIds = []; registrationCount = 0;
-            isEventComplete = false; activeIDPlayerId = null; standingsRoundIdx = null; projectionEnabled = false; showDrawOutcomes = true; lastProjectionRenderKey = null;
+            isEventComplete = false; activeIDPlayerId = null; standingsRoundIdx = null; lastProjectionRenderKey = null;
             document.getElementById('header-title').textContent = '🎴 Watch Event';
             document.title = 'Watch Event — Set Championships';
+            document.getElementById('id-panel').style.display = 'none';
+            document.getElementById('rounds-section').style.display = 'none';
+            document.getElementById('countdown-wrap').style.display = 'none';
+            document.getElementById('refresh-btn').disabled = false;
+        }
+
+        function setUrlEventId(id) {
+            const url = new URL(window.location);
+            if (id) url.searchParams.set('id', id); else url.searchParams.delete('id');
+            window.history.replaceState({}, '', url);
+        }
+
+        function showEntryScreen(errorMsg) {
+            resetEventState();
+            eventId = null;
+            setUrlEventId(null);
+            renderTabs();
+            document.getElementById('entry-hint').textContent = loadTabs().length > 0
+                ? "Search by venue, town or postcode, or paste a Play Hub event URL or ID. It opens as a new tab next to the events you're watching."
+                : 'Search by venue, town or postcode, or paste a Play Hub event URL or ID, to watch live standings.';
 
             document.getElementById('entry-screen').style.display = '';
             document.getElementById('loading').style.display = 'none';
@@ -2219,6 +2584,43 @@
             const errEl = document.getElementById('entry-error');
             if (errorMsg) { errEl.textContent = errorMsg; errEl.style.display = ''; }
             else errEl.style.display = 'none';
+
+            renderEntrySearch();
+            loadUpcomingEvents().then(renderEntrySearch);
+        }
+
+        function showApp() {
+            document.getElementById('entry-screen').style.display = 'none';
+            document.getElementById('loading').style.display = 'none';
+            document.getElementById('error-screen').style.display = 'none';
+            document.getElementById('app').style.display = '';
+        }
+
+        function isShowingEvent(id) {
+            return eventId === id && (document.getElementById('app').style.display !== 'none'
+                || document.getElementById('loading').style.display !== 'none');
+        }
+
+        // Opens a tab's event in place of the current one.
+        function switchToEvent(id) {
+            if (isShowingEvent(id)) return;
+            resetEventState();
+            eventId = id;
+            setUrlEventId(id);
+            startEventLoad();
+        }
+
+        function closeTab(id) {
+            const tabs = loadTabs();
+            const i = tabs.findIndex(t => t.id === id);
+            if (i < 0) return;
+            tabs.splice(i, 1);
+            saveTabs(tabs);
+            storageRemove(cacheKey(id));
+            if (id !== eventId) { renderTabs(); return; }
+            const next = tabs[i] ?? tabs[i - 1];   // the tab that slides into its place
+            if (next) switchToEvent(next.id);
+            else showEntryScreen();
         }
 
         function showLoadingScreen(msg) {
@@ -2239,6 +2641,152 @@
         }
 
         // ═══════════════════════════════════════════════════════════
+        //  Event search, from the upcoming page's data. Every postcode's
+        //  CSV lists the same events (only drive times differ), past and
+        //  future, so the first one will do.
+        // ═══════════════════════════════════════════════════════════
+        let upcomingEvents = null;          // [{id, date, start, venue, location, postcode, signedUp, winner, search}]
+        let upcomingEventsPromise = null;
+        let upcomingEventsFailed = false;
+
+        function parseCSV(text) {
+            const rows = [];
+            let row = [], field = '', quoted = false;
+            for (let i = 0; i < text.length; i++) {
+                const c = text[i];
+                if (quoted) {
+                    if (c !== '"') field += c;
+                    else if (text[i + 1] === '"') { field += '"'; i++; }
+                    else quoted = false;
+                } else if (c === '"') quoted = true;
+                else if (c === ',') { row.push(field); field = ''; }
+                else if (c === '\n' || c === '\r') {
+                    if (c === '\r' && text[i + 1] === '\n') i++;
+                    row.push(field); rows.push(row); row = []; field = '';
+                } else field += c;
+            }
+            if (field || row.length) { row.push(field); rows.push(row); }
+            const [header = [], ...body] = rows;
+            return body
+                .filter(r => r.some(f => f !== ''))
+                .map(r => Object.fromEntries(header.map((h, i) => [h, r[i] ?? ''])));
+        }
+
+        // Lower case without accents, for matching.
+        function fold(str) {
+            return (str ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+        }
+
+        function loadUpcomingEvents() {
+            upcomingEventsPromise ??= (async () => {
+                const res = await fetch('postcodes.json', { cache: 'no-cache' });
+                if (!res.ok) throw new Error(`postcodes.json: HTTP ${res.status}`);
+                const postcodes = await res.json();
+                if (!Array.isArray(postcodes) || postcodes.length === 0) return [];
+                const csv = await fetch(`upcoming_${postcodes[0]}.csv`, { cache: 'no-cache' });
+                if (!csv.ok) throw new Error(`upcoming CSV: HTTP ${csv.status}`);
+                return parseCSV(await csv.text())
+                    .map(r => ({
+                        id: extractIdFromInput(r['Event link'] ?? ''),
+                        date: r['Date'], start: r['Start time'],
+                        venue: r['Venue'] || 'Unknown venue', location: r['Location'], postcode: r['Postcode'],
+                        signedUp: r['Players signed up'], winner: r['Winner'],
+                        search: fold([r['Venue'], r['Location'], r['Postcode'], r['Type']].join(' ')),
+                    }))
+                    // Undated rows are venues expected to list an event: nothing to watch yet.
+                    .filter(e => e.id && e.date);
+            })().then(
+                events => { upcomingEvents = events; upcomingEventsFailed = false; return events; },
+                err => { console.warn('Event search unavailable:', err); upcomingEventsPromise = null; upcomingEventsFailed = true; }
+            );
+            return upcomingEventsPromise;
+        }
+
+        function londonDate(date = new Date()) {
+            return new Intl.DateTimeFormat('en-CA', { timeZone: EVENT_TZ }).format(date);   // YYYY-MM-DD
+        }
+
+        // Today's events first, then upcoming (soonest first), then past (latest first).
+        function sortForWatching(events) {
+            const today = londonDate();
+            const group = e => e.date === today ? 0 : e.date > today ? 1 : 2;
+            return [...events].sort((a, b) => {
+                const g = group(a) - group(b);
+                if (g !== 0) return g;
+                const order = `${a.date} ${a.start}`.localeCompare(`${b.date} ${b.start}`);
+                return group(a) === 2 ? -order : order;
+            });
+        }
+
+        function searchResultHTML(e, watching) {
+            const today = londonDate();
+            const day = e.date === today ? 'Today'
+                : new Date(`${e.date}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' })
+                    + (e.date.slice(0, 4) !== today.slice(0, 4) ? ` ${e.date.slice(0, 4)}` : '');
+            const start = Date.parse(e.start);
+            const time = Number.isFinite(start)
+                ? new Intl.DateTimeFormat('en-GB', { timeZone: EVENT_TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(start)
+                : null;
+            const meta = [day, time,
+                e.signedUp ? `${e.signedUp} signed up` : null,
+                e.winner ? `won by ${e.winner}` : null].filter(Boolean).join(' · ');
+            return `<li><a class="watch-result" href="watch.html?id=${e.id}" data-watch-id="${e.id}">` +
+                `<span class="watch-result-venue">${esc(e.venue)}</span>` +
+                (watching ? '<span class="watch-result-badge">watching</span>' : '') +
+                `<span class="watch-result-meta">${esc(meta)}</span>` +
+                (e.location || e.postcode ? `<span class="watch-result-where">${esc(e.location || e.postcode)}</span>` : '') +
+                `</a></li>`;
+        }
+
+        // What the entry screen lists under the box: matches for the search text, or,
+        // with nothing typed, today's events (or the next day that has any).
+        function entrySearchResults(query) {
+            if (!upcomingEvents) return null;
+            const words = fold(query).split(/\s+/).filter(Boolean);
+            if (words.length > 0) {
+                return { title: null, events: sortForWatching(upcomingEvents.filter(e => words.every(w => e.search.includes(w)))) };
+            }
+            const today = londonDate();
+            const next = upcomingEvents.map(e => e.date).filter(d => d >= today).sort()[0];
+            if (!next) return { title: null, events: [] };
+            const title = next === today ? "Today's events"
+                : `Next events · ${new Date(`${next}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })}`;
+            return { title, events: sortForWatching(upcomingEvents.filter(e => e.date === next)) };
+        }
+
+        function renderEntrySearch() {
+            const box = document.getElementById('entry-search');
+            if (document.getElementById('entry-screen').style.display === 'none') return;
+            const query = document.getElementById('entry-url-input').value.trim();
+            const titleEl = document.getElementById('entry-search-title');
+            const listEl = document.getElementById('entry-search-list');
+            const noteEl = document.getElementById('entry-search-note');
+            // A URL or ID goes straight to the event: no list.
+            if (extractIdFromInput(query)) { box.style.display = 'none'; return; }
+
+            const found = entrySearchResults(query);
+            if (!found) {
+                box.style.display = query || upcomingEventsFailed ? '' : 'none';
+                titleEl.textContent = '';
+                listEl.innerHTML = '';
+                noteEl.textContent = upcomingEventsFailed
+                    ? "Couldn't load the event list to search. Paste a Play Hub event URL instead."
+                    : 'Loading events…';
+                return;
+            }
+            const { title, events } = found;
+            if (!query && events.length === 0) { box.style.display = 'none'; return; }
+            box.style.display = '';
+            titleEl.textContent = title ?? '';
+            titleEl.style.display = title ? '' : 'none';
+            const watching = new Set(loadTabs().map(t => t.id));
+            listEl.innerHTML = events.slice(0, SEARCH_LIMIT).map(e => searchResultHTML(e, watching.has(e.id))).join('');
+            noteEl.textContent = events.length === 0
+                ? `No event matches “${query}”. Try a venue, town or postcode, or paste a Play Hub event URL.`
+                : events.length > SEARCH_LIMIT ? `Showing ${SEARCH_LIMIT} of ${events.length}: type more to narrow it down.` : '';
+        }
+
+        // ═══════════════════════════════════════════════════════════
         //  Bootstrap
         // ═══════════════════════════════════════════════════════════
         (function init() {
@@ -2246,18 +2794,38 @@
             document.getElementById('entry-form').addEventListener('submit', e => {
                 e.preventDefault();
                 const val = document.getElementById('entry-url-input').value;
-                const id = extractIdFromInput(val);
+                let id = extractIdFromInput(val);
                 if (!id) {
-                    document.getElementById('entry-error').textContent = 'Could not find an event ID in that URL. Try pasting the full event URL.';
+                    // Search text: open the event if it's the only match.
+                    const found = val.trim() ? entrySearchResults(val) : null;
+                    if (found?.events.length === 1) id = found.events[0].id;
+                }
+                if (!id) {
+                    const found = val.trim() ? entrySearchResults(val) : null;
+                    document.getElementById('entry-error').textContent =
+                        found?.events.length > 1 ? 'Several events match: pick one from the list.'
+                        : found ? 'No event matches that. Try a venue, town or postcode, or paste the full Play Hub event URL.'
+                        : 'Could not find an event ID in that. Try pasting the full Play Hub event URL.';
                     document.getElementById('entry-error').style.display = '';
                     return;
                 }
-                // Update URL and load
-                const url = new URL(window.location);
-                url.searchParams.set('id', id);
-                window.history.replaceState({}, '', url);
-                eventId = id;
-                startEventLoad();
+                // Open it as a tab (or go to its tab, if it has one already)
+                document.getElementById('entry-url-input').value = '';
+                switchToEvent(id);
+            });
+
+            // Search as you type; a picked result opens as a tab (modified clicks open
+            // it in a new browser tab instead, as the result is a real link).
+            document.getElementById('entry-url-input').addEventListener('input', () => {
+                document.getElementById('entry-error').style.display = 'none';
+                renderEntrySearch();
+            });
+            document.getElementById('entry-search-list').addEventListener('click', e => {
+                const link = e.target.closest('[data-watch-id]');
+                if (!link || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                document.getElementById('entry-url-input').value = '';
+                switchToEvent(link.dataset.watchId);
             });
 
             // Wire entry input focus style
@@ -2279,14 +2847,24 @@
             correctionDialog.addEventListener('cancel', reloadAfterCorrection);
             correctionDialog.addEventListener('close', reloadAfterCorrection);
 
-            // Wire "Change event" button
-            document.getElementById('change-event-btn').addEventListener('click', () => {
-                const url = new URL(window.location);
-                url.searchParams.delete('id');
-                window.history.replaceState({}, '', url);
-                eventId = null;
-                showEntryScreen();
-                document.getElementById('entry-url-input').focus();
+            // Tabs. A tab is a real link, so a modified or middle click still opens it
+            // in a new browser tab; a plain click switches in place.
+            document.getElementById('watch-tabs').addEventListener('click', e => {
+                const close = e.target.closest('[data-close]');
+                if (close) { closeTab(close.dataset.close); return; }
+                if (e.target.closest('[data-add]')) {
+                    showEntryScreen();
+                    document.getElementById('entry-url-input').focus();
+                    return;
+                }
+                const open = e.target.closest('[data-id]');
+                if (!open || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                switchToEvent(open.dataset.id);
+            });
+            // Another browser tab on this site added, closed or renamed a tab.
+            window.addEventListener('storage', e => {
+                if (e.key === TABS_KEY || e.key === null) renderTabs();
             });
 
             // Wire "Try again" link on error screen — reloads the same event.
@@ -2296,20 +2874,13 @@
             document.getElementById('error-retry').addEventListener('click', e => {
                 e.preventDefault();
                 if (!eventId) return;
-                if (pollTimer) clearTimeout(pollTimer);
-                if (countdownInterval) clearInterval(countdownInterval);
-                pollTimer = null;
-                isRefreshing = false;
+                resetEventState();
                 startEventLoad();
             });
 
             // Wire "Try another event" link on error screen
             document.getElementById('error-try-another').addEventListener('click', e => {
                 e.preventDefault();
-                const url = new URL(window.location);
-                url.searchParams.delete('id');
-                window.history.replaceState({}, '', url);
-                eventId = null;
                 showEntryScreen();
                 document.getElementById('entry-url-input').focus();
             });
@@ -2359,6 +2930,7 @@
             // Decide initial view
             const params = new URLSearchParams(window.location.search);
             const idParam = params.get('id');
+            pruneStorage(idParam);
             if (idParam && /^\d+$/.test(idParam)) {
                 eventId = idParam;
                 startEventLoad();
@@ -2367,7 +2939,27 @@
             }
         })();
 
+        // Shows eventId: from its cache when there is one (then brings it up to date),
+        // otherwise by fetching everything. Callers reset the previous event first.
         function startEventLoad() {
+            loadGeneration++;
+            ensureTab(eventId);
+            renderTabs();
+
+            if (restoreFromCache(eventId)) {
+                showApp();
+                renderAll();
+                updateTabFromEvent();
+                if (!isEventComplete) {
+                    // Refreshed moments ago (switching back and forth): wait for the
+                    // usual interval rather than fetching again straight away.
+                    const age = Date.now() - (lastSuccessAt?.getTime() ?? 0);
+                    if (age < POLL_MIN_MS) scheduleNextPoll(POLL_MIN_MS - age);
+                    else doPoll({ catchUp: true });
+                }
+                return;
+            }
+
             showLoadingScreen('Loading event…');
             initialLoad();
         }

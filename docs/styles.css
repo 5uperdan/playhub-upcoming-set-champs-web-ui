@@ -959,6 +959,222 @@ td.numeric {
     color: #854d0e;
 }
 
+/* ── Event tabs: hang from the header; the open tab joins the white info bar ── */
+.watch-tabs {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    gap: 0.25rem;
+    background: #1e293b;
+    padding: 0.375rem 1.5rem 0;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #475569 transparent;
+}
+
+.watch-tab {
+    flex: 0 1 auto;
+    display: flex;
+    align-items: center;
+    min-width: 7rem;
+    max-width: 15rem;
+    background: #334155;
+    border-radius: 8px 8px 0 0;
+}
+
+.watch-tab:hover {
+    background: #3e4c61;
+}
+
+.watch-tab.active {
+    background: #fff;
+}
+
+.watch-tab-open {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.5rem 0.25rem 0.5rem 0.75rem;
+    color: #cbd5e1;
+    text-decoration: none;
+    font-size: 0.8rem;
+}
+
+.watch-tab.active .watch-tab-open {
+    color: #1e293b;
+    font-weight: 600;
+}
+
+.watch-tab-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.watch-tab-done {
+    flex: none;
+    color: #4ade80;
+    font-size: 0.75rem;
+}
+
+.watch-tab.active .watch-tab-done {
+    color: #16a34a;
+}
+
+.watch-tab-close {
+    flex: none;
+    background: none;
+    border: none;
+    color: #94a3b8;
+    font: inherit;
+    font-size: 1rem;
+    line-height: 1;
+    padding: 0.3rem 0.5rem;
+    margin-right: 0.2rem;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.watch-tab-close:hover {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.12);
+}
+
+.watch-tab.active .watch-tab-close {
+    color: #64748b;
+}
+
+.watch-tab.active .watch-tab-close:hover {
+    color: #1e293b;
+    background: #f1f5f9;
+}
+
+.watch-tab-add {
+    flex: none;
+    align-self: stretch;
+    background: none;
+    border: 1px dashed #475569;
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    color: #94a3b8;
+    font: inherit;
+    font-size: 0.8rem;
+    padding: 0 0.75rem;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.watch-tab-add:hover {
+    color: #e2e8f0;
+    border-color: #94a3b8;
+}
+
+/* On the entry screen: joins the page background below */
+.watch-tab-add.active {
+    background: #f1f5f9;
+    border: none;
+    color: #1e293b;
+    font-weight: 600;
+}
+
+@media (max-width: 640px) {
+    .watch-tabs {
+        padding: 0.3rem 0.75rem 0;
+    }
+
+    /* Readable tabs and a sideways scroll beat squashing them to "Ga…" */
+    .watch-tab {
+        flex-shrink: 0;
+        min-width: 0;
+        max-width: 11rem;
+    }
+}
+
+/* ── Watch page: event search on the entry screen ── */
+/* #entry-screen centres its children at their content width: without width:100%
+   the list is narrower than the search box, or, with one long address, wider
+   than a phone screen. */
+.watch-search {
+    width: 100%;
+    max-width: 480px;   /* the search box's width */
+    margin: 1.25rem auto 0;
+}
+
+.watch-search-title {
+    font-size: 0.78rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: #64748b;
+    margin-bottom: 0.5rem;
+}
+
+.watch-search-list {
+    list-style: none;
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.watch-result {
+    display: block;
+    min-width: 0;
+    background: #fff;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    padding: 0.6rem 0.85rem;
+    color: inherit;
+    text-decoration: none;
+    transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.watch-result:hover,
+.watch-result:focus-visible {
+    border-color: #93c5fd;
+    box-shadow: 0 1px 4px rgba(37, 99, 235, 0.12);
+}
+
+.watch-result-venue {
+    font-weight: 600;
+    color: #1e293b;
+}
+
+.watch-result-badge {
+    margin-left: 0.4rem;
+    padding: 0.05rem 0.45rem;
+    border-radius: 999px;
+    background: #dbeafe;
+    color: #1d4ed8;
+    font-size: 0.68rem;
+    font-weight: 600;
+    vertical-align: 1px;
+}
+
+.watch-result-meta {
+    display: block;
+    margin-top: 0.15rem;
+    font-size: 0.8rem;
+    color: #475569;
+}
+
+.watch-result-where {
+    display: block;
+    font-size: 0.75rem;
+    color: #94a3b8;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.watch-search-note {
+    margin-top: 0.6rem;
+    font-size: 0.8rem;
+    color: #64748b;
+    text-align: center;
+}
+
 /* ── Status / refresh bar ── */
 .status-bar {
     display: flex;
