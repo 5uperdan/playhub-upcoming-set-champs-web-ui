@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Watch Event — Set Championships</title>
-    <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="styles.css?v=012144f7">
 </head>
 
 <body>
@@ -19,10 +19,10 @@
     <nav id="watch-tabs" class="watch-tabs" style="display:none" aria-label="Events you're watching"></nav>
 
     <!-- Event entry screen (no ID in URL) -->
-    <div id="entry-screen" style="display:none">
-        <div class="hero" style="margin-top:3rem">
+    <div id="entry-screen" class="watch-entry" style="display:none">
+        <div class="hero watch-hero">
             <h2>Watch an event</h2>
-            <p id="entry-hint">Search by venue, town or postcode, or paste a Play Hub event URL or ID, to watch live standings.</p>
+            <p id="entry-hint">Find a venue, town or postcode, or paste a Play Hub event link or ID.</p>
         </div>
         <form id="entry-form" style="display:flex;gap:0.5rem;width:100%;max-width:480px;margin:1.5rem auto 0">
             <input id="entry-url-input" type="text" placeholder="Venue, town, postcode or URL" enterkeyhint="go"
@@ -2571,9 +2571,6 @@
             eventId = null;
             setUrlEventId(null);
             renderTabs();
-            document.getElementById('entry-hint').textContent = loadTabs().length > 0
-                ? "Search by venue, town or postcode, or paste a Play Hub event URL or ID. It opens as a new tab next to the events you're watching."
-                : 'Search by venue, town or postcode, or paste a Play Hub event URL or ID, to watch live standings.';
 
             document.getElementById('entry-screen').style.display = '';
             document.getElementById('loading').style.display = 'none';
@@ -2718,6 +2715,15 @@
             });
         }
 
+        // Play Hub store addresses shout ("11 Cater Road BRISTOL BS13 7TW UNITED
+        // KINGDOM"): drop the country and calm the capitals. Postcodes have digits
+        // in every part, so they're left alone.
+        function tidyAddress(address) {
+            return (address ?? '')
+                .replace(/[,\s]+(united kingdom|great britain|uk|gb)\.?\s*$/i, '')
+                .replace(/\b[A-Z]{2,}\b/g, w => w[0] + w.slice(1).toLowerCase());
+        }
+
         function searchResultHTML(e, watching) {
             const today = londonDate();
             const day = e.date === today ? 'Today'
@@ -2734,7 +2740,7 @@
                 `<span class="watch-result-venue">${esc(e.venue)}</span>` +
                 (watching ? '<span class="watch-result-badge">watching</span>' : '') +
                 `<span class="watch-result-meta">${esc(meta)}</span>` +
-                (e.location || e.postcode ? `<span class="watch-result-where">${esc(e.location || e.postcode)}</span>` : '') +
+                (e.location || e.postcode ? `<span class="watch-result-where">${esc(tidyAddress(e.location) || e.postcode)}</span>` : '') +
                 `</a></li>`;
         }
 

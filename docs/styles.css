@@ -1093,6 +1093,23 @@ td.numeric {
 }
 
 /* ── Watch page: event search on the entry screen ── */
+.watch-hero {
+    margin-top: 3rem;
+}
+
+/* On a phone the entry screen starts near the top, so today's events are on
+   screen without scrolling. */
+@media (max-width: 640px) {
+    .watch-entry {
+        justify-content: flex-start;
+        padding-top: 1.75rem;
+    }
+
+    .watch-hero {
+        margin-top: 0;
+    }
+}
+
 /* #entry-screen centres its children at their content width: without width:100%
    the list is narrower than the search box, or, with one long address, wider
    than a phone screen. */
